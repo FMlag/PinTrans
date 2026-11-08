@@ -163,7 +163,7 @@ public sealed class SnapIndex
                     {
                         var cr = extra.Rect.Intersect(win.Rect);
                         if (IsValidChildCandidate(cr, extra.Kind) &&
-                            cr.Contains(x, y) && !AreNearlyEqual(cr, win.Rect))
+                            ContainsOrNearExtraCandidate(cr, extra.Kind, x, y) && !AreNearlyEqual(cr, win.Rect))
                         {
                             raw.Add(extra with { Rect = cr, WindowIndex = topWin });
                         }
@@ -184,7 +184,7 @@ public sealed class SnapIndex
                 foreach (var extra in extraCandidates)
                 {
                     var cr = extra.Rect.Intersect(CanvasBounds);
-                    if (IsValidChildCandidate(cr, extra.Kind) && cr.Contains(x, y))
+                    if (IsValidChildCandidate(cr, extra.Kind) && ContainsOrNearExtraCandidate(cr, extra.Kind, x, y))
                     {
                         raw.Add(extra with { Rect = cr });
                     }
@@ -252,6 +252,13 @@ public sealed class SnapIndex
         if (a.Depth != b.Depth) return a.Depth > b.Depth ? a : b;
         if (!string.IsNullOrWhiteSpace(b.Label) && string.IsNullOrWhiteSpace(a.Label)) return b;
         return a;
+    }
+
+    private static bool ContainsOrNearExtraCandidate(PixelRect r, SnapKind kind, int x, int y)
+    {
+        if (r.Contains(x, y)) return true;
+        // Allow text lines/blocks detected around (x, y) to remain active when the cursor crosses inter-line whitespace.
+        return kind == SnapKind.TextBlock && new PixelRect(r.X - 6, r.Y - 18, r.Width + 12, r.Height + 36).Contains(x, y);
     }
 
     public static bool IsValidChildCandidate(PixelRect r, SnapKind kind)

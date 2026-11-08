@@ -143,6 +143,30 @@ public sealed class EdgeRectDetectorTests
         Assert.InRange(leftBlock.Rect.Right, 174, 192);
     }
 
+    [Fact]
+    public void InterLineGap_SnapsToNearestTextLineInsteadOfFallingBackToFullWindow()
+    {
+        var img = new Bgra32Image(600, 300);
+        FillRect(img, img.Bounds, new Bgra32(255, 255, 255));
+        var ink = new Bgra32(28, 28, 28);
+
+        // Two text lines separated by a 16px blank inter-line gap (y=90..106)
+        DrawSimulatedTextLine(img, x0: 80, x1: 360, y0: 76, height: 14, ink);
+        DrawSimulatedTextLine(img, x0: 80, x1: 340, y0: 106, height: 14, ink);
+
+        var snapIndex = new SnapIndex(img.Bounds);
+        snapIndex.AddWindow(img.Bounds, "WholeWindow");
+
+        // Cursor at y=98 (right in the middle of the blank gap between the two lines)
+        var extra = EdgeRectDetector.DetectAroundPoint(img, 180, 98, img.Bounds);
+        var queryResult = snapIndex.Query(180, 98, extra);
+
+        Assert.NotEmpty(queryResult);
+        // The smallest/default snapped candidate (index 0) must be a single text line, NOT the 600x300 window!
+        Assert.Equal("文本行", queryResult[0].Label);
+        Assert.True(queryResult[0].Rect.Height < 30);
+    }
+
     private static void FillRoundedRect(Bgra32Image img, PixelRect rect, int radius, Bgra32 color)
     {
         for (var y = rect.Y; y < rect.Bottom; y++)

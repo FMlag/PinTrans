@@ -210,17 +210,17 @@ public static class EdgeRectDetector
         var h = ry1 - ry0;
         if (w < MinTextLineWidth || h < 12) return default;
 
-        // Check if (x, y) is near glyph strokes (within +-10px vertically and +-28px horizontally) in O(height) via prefix sums.
+        // Check if (x, y) is near glyph strokes (within +-16px vertically and +-32px horizontally) in O(height) via prefix sums.
         var nearTransitions = 0;
-        var ny0 = Math.Max(ry0, y - 10);
-        var ny1 = Math.Min(ry1 - 1, y + 10);
-        var nx0 = Math.Max(rx0 + 2, x - 28);
-        var nx1 = Math.Min(rx1 - 2, x + 28);
+        var ny0 = Math.Max(ry0, y - 16);
+        var ny1 = Math.Min(ry1 - 1, y + 16);
+        var nx0 = Math.Max(rx0 + 2, x - 32);
+        var nx1 = Math.Min(rx1 - 2, x + 32);
         for (var py = ny0; py <= ny1; py++)
         {
             nearTransitions += ctx.CountRowStrokes(py, nx0, nx1);
         }
-        if (nearTransitions < 22) return default;
+        if (nearTransitions < 20) return default;
 
         // Pass 1: Find initial vertical bounds [lineTop, lineBottom] around (x, y) using a local 280px window.
         var initBandX0 = Math.Max(rx0 + 2, x - 140);
@@ -228,7 +228,16 @@ public static class EdgeRectDetector
         Span<bool> rowActive = stackalloc bool[h];
         ComputeRowActivity(ctx, ry0, h, initBandX0, initBandX1, rowActive);
 
-        var cy = y - ry0;
+        var cy = Math.Clamp(y - ry0, 0, h - 1);
+        if (!rowActive[cy])
+        {
+            // When the cursor is in the blank inter-line spacing between two lines of text, snap cy to the
+            // nearest active text row (within +-16px) so moving from one line to the next never drops to full-screen.
+            var nearest = FindNearestActiveRow(rowActive, cy, maxDistance: 16);
+            if (nearest < 0) return default;
+            cy = nearest;
+        }
+
         var lineTop = cy;
         var lineBottom = cy;
         while (lineTop > 0 && HasActiveWithin(rowActive, lineTop - 1, -1, maxGap: 3)) lineTop--;
@@ -381,6 +390,18 @@ public static class EdgeRectDetector
         // Check 1px and 2px horizontal deltas so ClearType/anti-aliased font strokes are reliably detected.
         return ColorDistSq(pixels, cur, cur - 4) >= 784 ||
                ColorDistSq(pixels, cur + 4, cur - 4) >= 1024;
+    }
+
+    private static int FindNearestActiveRow(ReadOnlySpan<bool> flags, int center, int maxDistance)
+    {
+        for (var d = 1; d <= maxDistance; d++)
+        {
+            var up = center - d;
+            if (up >= 0 && flags[up]) return up;
+            var down = center + d;
+            if (down < flags.Length && flags[down]) return down;
+        }
+        return -1;
     }
 
     private static bool HasActiveWithin(ReadOnlySpan<bool> flags, int start, int step, int maxGap)

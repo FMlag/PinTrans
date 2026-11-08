@@ -58,6 +58,7 @@ public partial class CaptureWindow : Window
     private Rect? _displayedHoverRect;
     private bool _hoverAnimating;
     private long _lastAnimTick;
+    private long _expansionHoldUntilTick;
     private IReadOnlyList<SnapCandidate> _hoverCandidates = [];
     private int _hoverLevel;
     private bool _manualLevelOverride;
@@ -694,12 +695,31 @@ public partial class CaptureWindow : Window
 
         if (IsRectClose(cur, target.Value))
         {
+            _expansionHoldUntilTick = 0;
             _displayedHoverRect = target;
             StopHoverAnimation();
             Adorner.Hover = _displayedHoverRect;
             Adorner.InvalidateVisual();
             UpdateSizeLabel();
             return;
+        }
+
+        // If the cursor is moving from a small element (e.g. a text line or button) across a blank gap where the
+        // fallback candidate is suddenly huge (e.g. full window/screen), hold the small box for 150ms before expanding
+        // so moving between lines/controls never flashes to full-screen.
+        var curArea = Math.Max(1.0, cur.Width * cur.Height);
+        var targetArea = target.Value.Width * target.Value.Height;
+        var canvasArea = Math.Max(1.0, Backdrop.Width * Backdrop.Height);
+        if (!_manualLevelOverride && targetArea > curArea * 6.0 && curArea < canvasArea * 0.25)
+        {
+            if (_expansionHoldUntilTick == 0)
+            {
+                _expansionHoldUntilTick = Stopwatch.GetTimestamp() + (long)(0.15 * Stopwatch.Frequency);
+            }
+        }
+        else
+        {
+            _expansionHoldUntilTick = 0;
         }
 
         UpdateSizeLabel();
@@ -727,6 +747,12 @@ public partial class CaptureWindow : Window
         }
 
         var now = Stopwatch.GetTimestamp();
+        if (_expansionHoldUntilTick > 0 && now < _expansionHoldUntilTick)
+        {
+            _lastAnimTick = now;
+            return;
+        }
+        _expansionHoldUntilTick = 0;
         var dt = Math.Clamp((double)(now - _lastAnimTick) / Stopwatch.Frequency, 0.001, 0.05);
         _lastAnimTick = now;
 
