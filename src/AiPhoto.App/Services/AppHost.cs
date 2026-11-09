@@ -9,6 +9,7 @@ using AiPhoto.App.Diagnostics;
 using AiPhoto.App.Imaging;
 using AiPhoto.App.Infrastructure;
 using AiPhoto.App.LongCapture;
+using AiPhoto.App.Ocr;
 using AiPhoto.App.Pin;
 using AiPhoto.App.Settings;
 using AiPhoto.App.Viewer;
@@ -57,6 +58,16 @@ public sealed class AppHost : IAppHost, IDisposable
         if (string.Equals(Settings.Capture.FileNameTemplate, "AiPhoto_{0:yyyyMMdd_HHmmss}", StringComparison.Ordinal))
         {
             Settings.Capture.FileNameTemplate = "PinTrans_{0:yyyyMMdd_HHmmss}";
+        }
+        WindowsOfflineOcrService.Configure(() => (Settings.General.OcrModelVariant, Settings.General.OcrModelDirectory));
+        try
+        {
+            // Keep the Windows Run registry entry pointing to the current executable path after upgrades/moves.
+            AutoStart.Apply(Settings.General.StartWithWindows);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Auto start sync on startup failed: {ex.Message}");
         }
         RebuildNetwork();
         CreateTray();
@@ -232,6 +243,7 @@ public sealed class AppHost : IAppHost, IDisposable
         }
 
         RebuildNetwork();
+        WindowsOfflineOcrService.ResetPaddleEngineCache();
         BuildTrayMenu();
         try
         {

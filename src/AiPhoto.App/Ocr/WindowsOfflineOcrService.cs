@@ -19,11 +19,29 @@ namespace AiPhoto.App.Ocr;
 public static class WindowsOfflineOcrService
 {
     private static readonly object EngineGate = new();
+    private static Func<(OcrModelVariant Variant, string? CustomDirectory)> _configProvider =
+        static () => (OcrModelVariant.PpOcrV5Mobile, null);
     private static PaddleOcrOnnxEngine? _paddleEngine;
     private static bool _paddleProbed;
 
+    public static void Configure(Func<(OcrModelVariant Variant, string? CustomDirectory)> configProvider)
+    {
+        ArgumentNullException.ThrowIfNull(configProvider);
+        lock (EngineGate)
+        {
+            _configProvider = configProvider;
+        }
+    }
+
     public static bool IsPaddleOcrAvailable
-        => PaddleOcrModelManager.TryResolveModelPaths(AppPaths.ModelsDirectory, out _, out _);
+    {
+        get
+        {
+            var (variant, customDir) = _configProvider();
+            var rootDir = AppPaths.GetEffectiveModelsDirectory(customDir);
+            return PaddleOcrModelManager.TryResolveBestAvailable(variant, rootDir, out _, out _, out _, out _);
+        }
+    }
 
     public static void ResetPaddleEngineCache()
     {
@@ -43,20 +61,23 @@ public static class WindowsOfflineOcrService
             if (_paddleProbed) return null;
             _paddleProbed = true;
 
-            if (!PaddleOcrModelManager.TryResolveModelPaths(AppPaths.ModelsDirectory, out var detPath, out var recPath))
+            var (variant, customDir) = _configProvider();
+            var rootDir = AppPaths.GetEffectiveModelsDirectory(customDir);
+            if (!PaddleOcrModelManager.TryResolveBestAvailable(variant, rootDir, out var resolvedVariant, out var detPath, out var recPath, out var dictPath) &&
+                !PaddleOcrModelManager.TryResolveBestAvailable(variant, AppPaths.DefaultModelsRootDirectory, out resolvedVariant, out detPath, out recPath, out dictPath))
             {
                 return null;
             }
 
             try
             {
-                _paddleEngine = new PaddleOcrOnnxEngine(detPath, recPath);
-                Log.Info($"Loaded PP-OCRv4 ONNX engine from {Path.GetDirectoryName(detPath)}");
+                _paddleEngine = new PaddleOcrOnnxEngine(detPath, recPath, dictPath);
+                Log.Info($"Loaded {PaddleOcrModelManager.GetSpec(resolvedVariant).ShortName} ONNX engine from {Path.GetDirectoryName(detPath)}");
                 return _paddleEngine;
             }
             catch (Exception ex)
             {
-                Log.Warn($"Failed to initialize PP-OCRv4 ONNX engine, falling back to Windows.Media.Ocr: {ex.Message}");
+                Log.Warn($"Failed to initialize ONNX OCR engine, falling back to Windows.Media.Ocr: {ex.Message}");
                 return null;
             }
         }

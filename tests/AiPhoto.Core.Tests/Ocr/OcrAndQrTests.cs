@@ -215,4 +215,35 @@ public sealed class OcrAndQrTests
 
         return img;
     }
+
+    [Fact]
+    public void PaddleOcrModelManager_ResolvesMultiTierAndCustomDirectoryWithFallback()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "PinTrans_OcrTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var v5MobileDir = PaddleOcrModelManager.GetVariantDirectory(tempRoot, OcrModelVariant.PpOcrV5Mobile);
+            Directory.CreateDirectory(v5MobileDir);
+
+            var spec = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV5Mobile);
+            File.WriteAllBytes(Path.Combine(v5MobileDir, spec.DetFileName), new byte[spec.DetMinBytes + 1024]);
+            File.WriteAllBytes(Path.Combine(v5MobileDir, spec.RecFileName), new byte[spec.RecMinBytes + 1024]);
+            File.WriteAllBytes(Path.Combine(v5MobileDir, spec.DictFileName!), new byte[spec.DictMinBytes + 512]);
+
+            Assert.True(PaddleOcrModelManager.TryResolveVariantPaths(
+                OcrModelVariant.PpOcrV5Mobile, tempRoot, out var det, out var rec, out var dict));
+            Assert.NotEmpty(det);
+            Assert.NotEmpty(rec);
+            Assert.NotNull(dict);
+
+            // When user selects PpOcrV5Server (not yet downloaded), TryResolveBestAvailable falls back to installed PpOcrV5Mobile.
+            Assert.True(PaddleOcrModelManager.TryResolveBestAvailable(
+                OcrModelVariant.PpOcrV5Server, tempRoot, out var resolved, out _, out _, out _));
+            Assert.Equal(OcrModelVariant.PpOcrV5Mobile, resolved);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

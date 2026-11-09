@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using AiPhoto.Core.Imaging;
 using AiPhoto.Core.Net;
+using AiPhoto.Core.Ocr;
 using AiPhoto.Core.Snapping;
 using AiPhoto.Core.Translation.Gemini;
 
@@ -29,6 +30,10 @@ public sealed class GeneralSettings
 {
     public bool StartWithWindows { get; set; }
     public bool ShowNotifications { get; set; } = true;
+    public OcrModelVariant OcrModelVariant { get; set; } = OcrModelVariant.PpOcrV5Mobile;
+
+    /// <summary>Custom root directory for storing downloaded offline OCR models. Empty = "%AppData%\PinTrans\models".</summary>
+    public string OcrModelDirectory { get; set; } = "";
 }
 
 public sealed class HotkeySettings

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
@@ -13,6 +14,7 @@ public partial class App : Application
 
     private Mutex? _instanceMutex;
     private EventWaitHandle? _activationEvent;
+    private EventWaitHandle? _shutdownEvent;
     private AppHost? _host;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -40,6 +42,8 @@ public partial class App : Application
             return;
         }
 
+        StopLegacyAndUpgradedInstances();
+
         _instanceMutex = new Mutex(initiallyOwned: true, @"Local\" + InstanceName, out var isFirst);
         if (!isFirst)
         {
@@ -61,14 +65,103 @@ public partial class App : Application
         _host.Start(background: e.Args.Contains("--background", StringComparer.OrdinalIgnoreCase));
 
         _activationEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + InstanceName + ".Activate");
-        var thread = new Thread(() =>
+        var activateThread = new Thread(() =>
         {
             while (_activationEvent.WaitOne())
             {
                 Dispatcher.BeginInvoke(() => _host?.OpenSettings());
             }
         }) { IsBackground = true, Name = "PinTrans activation listener" };
-        thread.Start();
+        activateThread.Start();
+
+        _shutdownEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + InstanceName + ".Shutdown");
+        var shutdownThread = new Thread(() =>
+        {
+            if (_shutdownEvent.WaitOne())
+            {
+                Dispatcher.BeginInvoke(Shutdown);
+            }
+        }) { IsBackground = true, Name = "PinTrans shutdown listener" };
+        shutdownThread.Start();
+    }
+
+    /// <summary>
+    /// Ensures smooth in-place upgrades: terminates any legacy <c>AiPhoto</c> background process (which would
+    /// otherwise keep holding global hotkeys) and gracefully replaces any running <c>PinTrans</c> instance that
+    /// was launched from a different executable version or path.
+    /// </summary>
+    private static void StopLegacyAndUpgradedInstances()
+    {
+        var currentPid = Environment.ProcessId;
+        var currentPath = Environment.ProcessPath;
+
+        // 1. Stop legacy AiPhoto processes so they release global hotkeys (F1/F2/F3/Ctrl+F1).
+        try
+        {
+            foreach (var legacy in Process.GetProcessesByName(AppPaths.LegacyAppName))
+            {
+                using (legacy)
+                {
+                    if (legacy.Id == currentPid) continue;
+                    try
+                    {
+                        legacy.Kill();
+                        legacy.WaitForExit(1500);
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        // 2. If another PinTrans process is running with a different version/timestamp/path, replace it cleanly.
+        try
+        {
+            foreach (var other in Process.GetProcessesByName(AppPaths.AppName))
+            {
+                using (other)
+                {
+                    if (other.Id == currentPid) continue;
+                    try
+                    {
+                        var otherPath = other.MainModule?.FileName;
+                        if (IsSameExecutableAndBuild(currentPath, otherPath, other))
+                        {
+                            continue;
+                        }
+
+                        try { EventWaitHandle.OpenExisting(@"Local\" + InstanceName + ".Shutdown").Set(); } catch { }
+                        if (!other.WaitForExit(1200))
+                        {
+                            other.Kill();
+                            other.WaitForExit(1500);
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static bool IsSameExecutableAndBuild(string? currentPath, string? otherPath, Process otherProcess)
+    {
+        if (string.IsNullOrWhiteSpace(currentPath) || string.IsNullOrWhiteSpace(otherPath))
+            return true;
+
+        if (!string.Equals(Path.GetFullPath(currentPath), Path.GetFullPath(otherPath), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        try
+        {
+            var currentWriteUtc = File.GetLastWriteTimeUtc(currentPath);
+            // If the executable on disk was modified/overwritten after the running process started, it's an upgrade.
+            if (currentWriteUtc > otherProcess.StartTime.ToUniversalTime().AddSeconds(2))
+                return false;
+        }
+        catch { }
+
+        return true;
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

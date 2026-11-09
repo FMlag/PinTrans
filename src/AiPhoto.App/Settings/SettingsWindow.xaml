@@ -417,13 +417,33 @@
                             </StackPanel>
                         </GroupBox>
 
-                        <GroupBox Header="离线 OCR 引擎 (PP-OCRv4 ONNX)">
+                        <GroupBox Header="离线 OCR 引擎 (PP-OCRv4 / PP-OCRv5 ONNX)">
                             <StackPanel>
-                                <TextBlock x:Name="OcrEngineStatusText" Foreground="#333" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="模型档位" Style="{StaticResource SettingsLabel}" />
+                                    <ComboBox x:Name="OcrModelVariantBox" Grid.Column="1" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              SelectedValue="{Binding General.OcrModelVariant}" SelectionChanged="OnOcrModelVariantChanged" />
+                                </Grid>
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="模型储存目录" Style="{StaticResource SettingsLabel}" />
+                                    <TextBox x:Name="OcrModelDirBox" Grid.Column="1" Text="{Binding General.OcrModelDirectory}" />
+                                    <Button Grid.Column="2" Content="浏览..." Margin="8,0,0,0" Padding="10,3" Click="OnBrowseOcrModelDir" />
+                                </Grid>
+                                <TextBlock x:Name="OcrEngineStatusText" Foreground="#333" TextWrapping="Wrap" Margin="0,4,0,6" />
                                 <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,8" TextWrapping="Wrap"
-                                           Text="软件优先使用高精度 PP-OCRv4 神经网络离线模型（DBNet 检测 + SVTR 识别）；若未安装模型包，会自动回退至增强版 Windows 原生离线 OCR（含暗色自动反色、去彩边与双三次锐化）。" />
+                                           Text="安装包默认不附带离线模型以减小体积。可按需选择轻量 Mobile 版（15~21 MB）或高精度 Server 大模型（164~194 MB）一键下载；未下载模型时将自动使用增强版 Windows 原生离线 OCR。" />
                                 <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="DownloadOcrModelsButton" Content="下载 / 修复 PP-OCRv4 离线模型 (~15 MB)" Padding="12,4" Click="OnDownloadOcrModels" Margin="0,0,10,0" />
+                                    <Button x:Name="DownloadOcrModelsButton" Content="下载所选离线模型" Padding="12,4" Click="OnDownloadOcrModels" Margin="0,0,10,0" />
+                                    <Button Content="打开模型目录" Padding="10,4" Click="OnOpenOcrModelDir" />
                                 </StackPanel>
                             </StackPanel>
                         </GroupBox>

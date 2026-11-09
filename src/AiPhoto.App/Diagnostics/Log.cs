@@ -66,7 +66,12 @@ public static class AppPaths
 
     public static string LegacySettingsFile => Path.Combine(LegacyDataDirectory, "settings.json");
 
-    public static string ModelsDirectory => Path.Combine(DataDirectory, "models", "ppocrv4");
+    public static string DefaultModelsRootDirectory => Path.Combine(DataDirectory, "models");
+
+    public static string ModelsDirectory => DefaultModelsRootDirectory;
+
+    public static string GetEffectiveModelsDirectory(string? customDir)
+        => string.IsNullOrWhiteSpace(customDir) ? DefaultModelsRootDirectory : customDir.Trim();
 
     public static string DefaultSaveDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), AppName);
 

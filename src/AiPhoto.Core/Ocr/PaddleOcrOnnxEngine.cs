@@ -6,54 +6,225 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 namespace AiPhoto.Core.Ocr;
 
 /// <summary>
-/// Manages discovery and on-demand downloading of the PP-OCRv4 ONNX detection and recognition models.
+/// Selectable offline neural OCR model tiers (ranging from lightweight mobile models to full server-grade models).
+/// </summary>
+public enum OcrModelVariant
+{
+    PpOcrV4Mobile = 0,
+    PpOcrV5Mobile = 1,
+    PpOcrV4Server = 2,
+    PpOcrV5Server = 3,
+}
+
+public sealed record OcrModelSpec(
+    OcrModelVariant Variant,
+    string Subfolder,
+    string DisplayName,
+    string ShortName,
+    string SizeText,
+    string DetFileName,
+    long DetMinBytes,
+    string RecFileName,
+    long RecMinBytes,
+    string? DictFileName,
+    long DictMinBytes,
+    IReadOnlyList<string> MirrorBaseUrls);
+
+/// <summary>
+/// Manages discovery and on-demand downloading of multi-tier PP-OCRv4 / PP-OCRv5 ONNX detection and recognition models.
 /// </summary>
 public static class PaddleOcrModelManager
 {
     public const string DetModelFileName = "ch_PP-OCRv4_det_infer.onnx";
     public const string RecModelFileName = "ch_PP-OCRv4_rec_infer.onnx";
 
-    private static readonly string[] MirrorBaseUrls =
+    private static readonly string[] V4Mirrors =
     [
         "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4",
         "https://hf-mirror.com/SWHL/RapidOCR/resolve/main/PP-OCRv4",
     ];
 
+    private static readonly string[] V5Mirrors =
+    [
+        "https://huggingface.co/bukuroo/PPOCRv5-ONNX/resolve/main",
+        "https://hf-mirror.com/bukuroo/PPOCRv5-ONNX/resolve/main",
+    ];
+
+    private static readonly IReadOnlyDictionary<OcrModelVariant, OcrModelSpec> Specs =
+        new Dictionary<OcrModelVariant, OcrModelSpec>
+        {
+            [OcrModelVariant.PpOcrV4Mobile] = new(
+                OcrModelVariant.PpOcrV4Mobile,
+                Subfolder: "ppocrv4-mobile",
+                DisplayName: "PP-OCRv4 Mobile · 轻量极速版 (~15.6 MB，中英高速)",
+                ShortName: "PP-OCRv4 Mobile (轻量版)",
+                SizeText: "~15.6 MB",
+                DetFileName: "ch_PP-OCRv4_det_infer.onnx",
+                DetMinBytes: 1_000_000,
+                RecFileName: "ch_PP-OCRv4_rec_infer.onnx",
+                RecMinBytes: 2_000_000,
+                DictFileName: null,
+                DictMinBytes: 0,
+                MirrorBaseUrls: V4Mirrors),
+
+            [OcrModelVariant.PpOcrV5Mobile] = new(
+                OcrModelVariant.PpOcrV5Mobile,
+                Subfolder: "ppocrv5-mobile",
+                DisplayName: "PP-OCRv5 Mobile · 新一代多语均衡版 (~21.2 MB，简/繁/英/日/生僻字，推荐)",
+                ShortName: "PP-OCRv5 Mobile (多语均衡版)",
+                SizeText: "~21.2 MB",
+                DetFileName: "ppocrv5-mobile-det.onnx",
+                DetMinBytes: 1_000_000,
+                RecFileName: "ppocrv5-mobile-rec.onnx",
+                RecMinBytes: 5_000_000,
+                DictFileName: "ppocrv5_dict.txt",
+                DictMinBytes: 20_000,
+                MirrorBaseUrls: V5Mirrors),
+
+            [OcrModelVariant.PpOcrV4Server] = new(
+                OcrModelVariant.PpOcrV4Server,
+                Subfolder: "ppocrv4-server",
+                DisplayName: "PP-OCRv4 Server · 服务端高精度版 (~194 MB，ResNet50+SVTR)",
+                ShortName: "PP-OCRv4 Server (高精度版)",
+                SizeText: "~194 MB",
+                DetFileName: "ch_PP-OCRv4_det_server_infer.onnx",
+                DetMinBytes: 20_000_000,
+                RecFileName: "ch_PP-OCRv4_rec_server_infer.onnx",
+                RecMinBytes: 20_000_000,
+                DictFileName: null,
+                DictMinBytes: 0,
+                MirrorBaseUrls: V4Mirrors),
+
+            [OcrModelVariant.PpOcrV5Server] = new(
+                OcrModelVariant.PpOcrV5Server,
+                Subfolder: "ppocrv5-server",
+                DisplayName: "PP-OCRv5 Server · 旗舰高精度大模型 (~164 MB，简/繁/英/日/手写/小字最高精度)",
+                ShortName: "PP-OCRv5 Server (旗舰大模型)",
+                SizeText: "~164 MB",
+                DetFileName: "ppocrv5-server-det.onnx",
+                DetMinBytes: 20_000_000,
+                RecFileName: "ppocrv5-server-rec.onnx",
+                RecMinBytes: 20_000_000,
+                DictFileName: "ppocrv5_dict.txt",
+                DictMinBytes: 20_000,
+                MirrorBaseUrls: V5Mirrors),
+        };
+
+    private static readonly OcrModelVariant[] FallbackOrder =
+    [
+        OcrModelVariant.PpOcrV5Server,
+        OcrModelVariant.PpOcrV4Server,
+        OcrModelVariant.PpOcrV5Mobile,
+        OcrModelVariant.PpOcrV4Mobile,
+    ];
+
+    public static OcrModelSpec GetSpec(OcrModelVariant variant)
+        => Specs.TryGetValue(variant, out var spec) ? spec : Specs[OcrModelVariant.PpOcrV5Mobile];
+
+    public static IReadOnlyList<OcrModelSpec> AllSpecs => FallbackOrder.Select(v => Specs[v]).ToList();
+
     /// <summary>
-    /// Searches for valid PP-OCRv4 ONNX model files in the application directory (<c>models/ppocrv4</c> or <c>models</c>)
-    /// or the user data directory (<c>%AppData%\PinTrans\models\ppocrv4</c>).
+    /// Resolves paths for a specific <paramref name="variant"/> inside <paramref name="modelsRootDir"/>
+    /// (plus legacy <c>ppocrv4</c> folder compatibility).
     /// </summary>
-    public static bool TryResolveModelPaths(string? userModelsRootDir, out string detPath, out string recPath)
+    public static bool TryResolveVariantPaths(
+        OcrModelVariant variant,
+        string? modelsRootDir,
+        out string detPath,
+        out string recPath,
+        out string? dictPath)
     {
+        var spec = GetSpec(variant);
         var candidateDirs = new List<string>(6);
+
+        if (!string.IsNullOrWhiteSpace(modelsRootDir))
+        {
+            candidateDirs.Add(Path.Combine(modelsRootDir, spec.Subfolder));
+            if (variant == OcrModelVariant.PpOcrV4Mobile)
+            {
+                candidateDirs.Add(Path.Combine(modelsRootDir, "ppocrv4"));
+            }
+            candidateDirs.Add(modelsRootDir);
+        }
+
         var baseDir = AppContext.BaseDirectory;
         if (!string.IsNullOrWhiteSpace(baseDir))
         {
-            candidateDirs.Add(Path.Combine(baseDir, "models", "ppocrv4"));
+            candidateDirs.Add(Path.Combine(baseDir, "models", spec.Subfolder));
+            if (variant == OcrModelVariant.PpOcrV4Mobile)
+            {
+                candidateDirs.Add(Path.Combine(baseDir, "models", "ppocrv4"));
+            }
             candidateDirs.Add(Path.Combine(baseDir, "models"));
-        }
-        if (!string.IsNullOrWhiteSpace(userModelsRootDir))
-        {
-            candidateDirs.Add(Path.Combine(userModelsRootDir, "ppocrv4"));
-            candidateDirs.Add(userModelsRootDir);
         }
 
         foreach (var dir in candidateDirs)
         {
-            var d = Path.Combine(dir, DetModelFileName);
-            var r = Path.Combine(dir, RecModelFileName);
-            if (IsValidModelFile(d, minBytes: 1_000_000) && IsValidModelFile(r, minBytes: 2_000_000))
+            var d = Path.Combine(dir, spec.DetFileName);
+            var r = Path.Combine(dir, spec.RecFileName);
+            if (!IsValidModelFile(d, spec.DetMinBytes) || !IsValidModelFile(r, spec.RecMinBytes))
+                continue;
+
+            string? dict = null;
+            if (spec.DictFileName is not null)
             {
-                detPath = d;
-                recPath = r;
-                return true;
+                dict = Path.Combine(dir, spec.DictFileName);
+                if (!IsValidModelFile(dict, spec.DictMinBytes))
+                    continue;
             }
+
+            detPath = d;
+            recPath = r;
+            dictPath = dict;
+            return true;
         }
 
         detPath = "";
         recPath = "";
+        dictPath = null;
         return false;
     }
+
+    /// <summary>
+    /// Resolves the user's preferred model variant first; if not yet downloaded, falls back to any already-downloaded
+    /// offline OCR model variant in <paramref name="modelsRootDir"/>.
+    /// </summary>
+    public static bool TryResolveBestAvailable(
+        OcrModelVariant preferred,
+        string? modelsRootDir,
+        out OcrModelVariant resolvedVariant,
+        out string detPath,
+        out string recPath,
+        out string? dictPath)
+    {
+        if (TryResolveVariantPaths(preferred, modelsRootDir, out detPath, out recPath, out dictPath))
+        {
+            resolvedVariant = preferred;
+            return true;
+        }
+
+        foreach (var candidate in FallbackOrder)
+        {
+            if (candidate == preferred) continue;
+            if (TryResolveVariantPaths(candidate, modelsRootDir, out detPath, out recPath, out dictPath))
+            {
+                resolvedVariant = candidate;
+                return true;
+            }
+        }
+
+        resolvedVariant = preferred;
+        detPath = "";
+        recPath = "";
+        dictPath = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Backward-compatible overload that searches for any valid offline OCR model in <paramref name="userModelsRootDir"/>.
+    /// </summary>
+    public static bool TryResolveModelPaths(string? userModelsRootDir, out string detPath, out string recPath)
+        => TryResolveBestAvailable(OcrModelVariant.PpOcrV4Mobile, userModelsRootDir, out _, out detPath, out recPath, out _);
 
     public static bool IsValidModelFile(string path, long minBytes = 1_000_000)
     {
@@ -68,51 +239,104 @@ public static class PaddleOcrModelManager
         }
     }
 
-    public static async Task DownloadModelsAsync(
+    public static string GetVariantDirectory(string modelsRootDir, OcrModelVariant variant)
+        => Path.Combine(modelsRootDir, GetSpec(variant).Subfolder);
+
+    public static async Task DownloadVariantAsync(
         HttpClient http,
-        string targetDirectory,
+        OcrModelVariant variant,
+        string modelsRootDir,
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(http);
+        var spec = GetSpec(variant);
+        var targetDirectory = GetVariantDirectory(modelsRootDir, variant);
         Directory.CreateDirectory(targetDirectory);
 
-        var detTarget = Path.Combine(targetDirectory, DetModelFileName);
-        if (!IsValidModelFile(detTarget, 1_000_000))
+        if (spec.DictFileName is not null)
         {
-            progress?.Report("正在下载 PP-OCRv4 文本检测模型 (4.5 MB)…");
-            await DownloadFileWithFallbackAsync(http, DetModelFileName, detTarget, cancellationToken).ConfigureAwait(false);
+            var dictTarget = Path.Combine(targetDirectory, spec.DictFileName);
+            if (!IsValidModelFile(dictTarget, spec.DictMinBytes))
+            {
+                progress?.Report($"正在下载 {spec.ShortName} 字符集字典…");
+                await DownloadFileWithFallbackAsync(http, spec.MirrorBaseUrls, spec.DictFileName, dictTarget, progress, "字符集字典", cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        var recTarget = Path.Combine(targetDirectory, RecModelFileName);
-        if (!IsValidModelFile(recTarget, 2_000_000))
+        var detTarget = Path.Combine(targetDirectory, spec.DetFileName);
+        if (!IsValidModelFile(detTarget, spec.DetMinBytes))
         {
-            progress?.Report("正在下载 PP-OCRv4 文本识别模型 (10.4 MB)…");
-            await DownloadFileWithFallbackAsync(http, RecModelFileName, recTarget, cancellationToken).ConfigureAwait(false);
+            progress?.Report($"正在下载 {spec.ShortName} 文本检测模型…");
+            await DownloadFileWithFallbackAsync(http, spec.MirrorBaseUrls, spec.DetFileName, detTarget, progress, $"{spec.ShortName} 检测模型", cancellationToken).ConfigureAwait(false);
         }
 
-        progress?.Report("PP-OCRv4 离线模型已就绪。");
+        var recTarget = Path.Combine(targetDirectory, spec.RecFileName);
+        if (!IsValidModelFile(recTarget, spec.RecMinBytes))
+        {
+            progress?.Report($"正在下载 {spec.ShortName} 文本识别模型…");
+            await DownloadFileWithFallbackAsync(http, spec.MirrorBaseUrls, spec.RecFileName, recTarget, progress, $"{spec.ShortName} 识别模型", cancellationToken).ConfigureAwait(false);
+        }
+
+        progress?.Report($"{spec.ShortName} 离线模型已就绪（储存路径：{targetDirectory}）。");
     }
+
+    public static Task DownloadModelsAsync(
+        HttpClient http,
+        string targetDirectory,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+        => DownloadVariantAsync(http, OcrModelVariant.PpOcrV4Mobile, targetDirectory, progress, cancellationToken);
 
     private static async Task DownloadFileWithFallbackAsync(
         HttpClient http,
+        IReadOnlyList<string> mirrorBaseUrls,
         string fileName,
         string destinationPath,
+        IProgress<string>? progress,
+        string label,
         CancellationToken ct)
     {
         Exception? lastError = null;
         var tmpPath = destinationPath + ".tmp";
 
-        foreach (var baseUrl in MirrorBaseUrls)
+        foreach (var baseUrl in mirrorBaseUrls)
         {
             var url = $"{baseUrl}/{fileName}";
             try
             {
                 using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
+                var totalBytes = response.Content.Headers.ContentLength;
+
+                await using (var networkStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
                 await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
                 {
-                    await response.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
+                    var buffer = new byte[65536];
+                    long downloaded = 0;
+                    var lastReportTick = 0L;
+                    int read;
+                    while ((read = await networkStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                    {
+                        await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                        downloaded += read;
+                        var now = Environment.TickCount64;
+                        if (progress is not null && now - lastReportTick >= 200)
+                        {
+                            lastReportTick = now;
+                            var mb = downloaded / (1024.0 * 1024.0);
+                            if (totalBytes is > 0)
+                            {
+                                var totalMb = totalBytes.Value / (1024.0 * 1024.0);
+                                var pct = (int)Math.Clamp(downloaded * 100L / totalBytes.Value, 0, 100);
+                                progress.Report($"正在下载 {label}：{mb:F1} / {totalMb:F1} MB ({pct}%)…");
+                            }
+                            else
+                            {
+                                progress.Report($"正在下载 {label}：已下载 {mb:F1} MB…");
+                            }
+                        }
+                    }
                 }
                 File.Move(tmpPath, destinationPath, overwrite: true);
                 return;
@@ -134,8 +358,8 @@ public static class PaddleOcrModelManager
 }
 
 /// <summary>
-/// High-accuracy local neural offline OCR engine powered by PaddleOCR PP-OCRv4 ONNX
-/// (<c>DBNet</c> text detector + <c>SVTR_LCNet</c> text recognizer via <see cref="Microsoft.ML.OnnxRuntime"/>).
+/// High-accuracy local neural offline OCR engine powered by PaddleOCR PP-OCRv4 / PP-OCRv5 ONNX
+/// (<c>DBNet</c> text detector + <c>SVTR</c> text recognizer via <see cref="Microsoft.ML.OnnxRuntime"/>).
 /// </summary>
 public sealed class PaddleOcrOnnxEngine : IDisposable
 {
@@ -154,7 +378,7 @@ public sealed class PaddleOcrOnnxEngine : IDisposable
     private readonly object _gate = new();
     private bool _disposed;
 
-    public PaddleOcrOnnxEngine(string detModelPath, string recModelPath)
+    public PaddleOcrOnnxEngine(string detModelPath, string recModelPath, string? dictPath = null)
     {
         var options = new SessionOptions
         {
@@ -167,17 +391,37 @@ public sealed class PaddleOcrOnnxEngine : IDisposable
         _recSession = new InferenceSession(recModelPath, options);
         _detInputName = _detSession.InputMetadata.Keys.First();
         _recInputName = _recSession.InputMetadata.Keys.First();
-        _dictionary = LoadEmbeddedDictionary(_recSession);
+        _dictionary = LoadDictionary(_recSession, dictPath, recModelPath);
     }
 
-    private static string[] LoadEmbeddedDictionary(InferenceSession recSession)
+    private static string[] LoadDictionary(InferenceSession recSession, string? dictPath, string recModelPath)
     {
+        if (!string.IsNullOrWhiteSpace(dictPath) && File.Exists(dictPath))
+        {
+            return File.ReadAllLines(dictPath, Encoding.UTF8)
+                .Where(l => l.Length > 0)
+                .ToArray();
+        }
+
         if (recSession.ModelMetadata.CustomMetadataMap.TryGetValue("character", out var raw) &&
             !string.IsNullOrEmpty(raw))
         {
             return raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         }
-        throw new InvalidOperationException("PP-OCRv4 识别模型缺少内置字符集元数据 (character)。");
+
+        var dir = Path.GetDirectoryName(recModelPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            var sidecar = Path.Combine(dir, "ppocrv5_dict.txt");
+            if (File.Exists(sidecar))
+            {
+                return File.ReadAllLines(sidecar, Encoding.UTF8)
+                    .Where(l => l.Length > 0)
+                    .ToArray();
+            }
+        }
+
+        throw new InvalidOperationException("OCR 识别模型缺少字符集元数据或字典文件 (ppocrv5_dict.txt)。");
     }
 
     /// <summary>

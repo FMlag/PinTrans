@@ -76,6 +76,13 @@ public partial class SettingsWindow : Window
             [SnapMode.WindowOnly] = "仅识别顶层窗口",
             [SnapMode.Disabled] = "关闭自动吸附",
         };
+        OcrModelVariantBox.ItemsSource = new Dictionary<OcrModelVariant, string>
+        {
+            [OcrModelVariant.PpOcrV5Mobile] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV5Mobile).DisplayName,
+            [OcrModelVariant.PpOcrV4Mobile] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV4Mobile).DisplayName,
+            [OcrModelVariant.PpOcrV5Server] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV5Server).DisplayName,
+            [OcrModelVariant.PpOcrV4Server] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV4Server).DisplayName,
+        };
         if (!_settings.Capture.SnapToWindows) _settings.Capture.SnapMode = SnapMode.Disabled;
         ModelBox.ItemsSource = SuggestedModels;
         TargetLanguageBox.ItemsSource = Languages;
@@ -90,6 +97,7 @@ public partial class SettingsWindow : Window
         HotkeyLong.Gesture = Parse(_settings.Hotkeys.LongCapture);
         HotkeyFull.Gesture = Parse(_settings.Hotkeys.CaptureFullScreen);
         if (string.IsNullOrWhiteSpace(_settings.Capture.SaveDirectory)) SaveDirBox.Text = AppPaths.DefaultSaveDirectory;
+        if (string.IsNullOrWhiteSpace(_settings.General.OcrModelDirectory)) OcrModelDirBox.Text = AppPaths.DefaultModelsRootDirectory;
 
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
         VersionText.Text = $"PinTrans {version.Split('+')[0]}  ·  设置文件：{AppPaths.SettingsFile}";
@@ -97,19 +105,47 @@ public partial class SettingsWindow : Window
         UpdateOcrEngineStatus();
     }
 
+    private string EffectiveOcrModelsRootDir
+    {
+        get
+        {
+            var raw = OcrModelDirBox?.Text?.Trim();
+            return AppPaths.GetEffectiveModelsDirectory(raw);
+        }
+    }
+
+    private OcrModelVariant SelectedOcrVariant
+        => OcrModelVariantBox?.SelectedValue is OcrModelVariant v ? v : _settings.General.OcrModelVariant;
+
+    private void OnOcrModelVariantChanged(object sender, SelectionChangedEventArgs e)
+        => UpdateOcrEngineStatus();
+
     private void UpdateOcrEngineStatus()
     {
-        if (PaddleOcrModelManager.TryResolveModelPaths(AppPaths.ModelsDirectory, out var detPath, out _))
+        if (OcrEngineStatusText is null || DownloadOcrModelsButton is null) return;
+
+        var variant = SelectedOcrVariant;
+        var spec = PaddleOcrModelManager.GetSpec(variant);
+        var rootDir = EffectiveOcrModelsRootDir;
+
+        if (PaddleOcrModelManager.TryResolveVariantPaths(variant, rootDir, out var detPath, out _, out _))
         {
             OcrEngineStatusText.Foreground = Brushes.SeaGreen;
-            OcrEngineStatusText.Text = $"当前引擎：PP-OCRv4 ONNX 高精度离线模型（已就绪 · {Path.GetDirectoryName(detPath)}）";
-            DownloadOcrModelsButton.Content = "重新校验 / 修复 PP-OCRv4 离线模型";
+            OcrEngineStatusText.Text = $"当前所选模型：{spec.ShortName}（已下载就绪 · {Path.GetDirectoryName(detPath)}）";
+            DownloadOcrModelsButton.Content = $"重新校验 / 修复 {spec.ShortName}";
+        }
+        else if (PaddleOcrModelManager.TryResolveBestAvailable(variant, rootDir, out var fallbackVariant, out var fbDet, out _, out _))
+        {
+            var fbSpec = PaddleOcrModelManager.GetSpec(fallbackVariant);
+            OcrEngineStatusText.Foreground = Brushes.DarkGoldenrod;
+            OcrEngineStatusText.Text = $"所选“{spec.ShortName}”尚未下载（当前暂用已下载的 {fbSpec.ShortName} · {Path.GetDirectoryName(fbDet)}）";
+            DownloadOcrModelsButton.Content = $"下载 {spec.ShortName} ({spec.SizeText})";
         }
         else
         {
             OcrEngineStatusText.Foreground = Brushes.DarkGoldenrod;
-            OcrEngineStatusText.Text = "当前引擎：Windows 原生离线 OCR（增强版） · 可点击下方按钮一键下载 PP-OCRv4 深度学习模型";
-            DownloadOcrModelsButton.Content = "下载 PP-OCRv4 离线模型 (~15 MB)";
+            OcrEngineStatusText.Text = $"当前引擎：Windows 原生离线 OCR（增强版） · 尚未下载 {spec.ShortName}";
+            DownloadOcrModelsButton.Content = $"下载 {spec.ShortName} ({spec.SizeText})";
         }
     }
 
@@ -159,6 +195,10 @@ public partial class SettingsWindow : Window
         _settings.Translation.OverlayFontFamily = FontBox.Text.Trim();
         _settings.Capture.SnapToWindows = _settings.Capture.SnapMode != SnapMode.Disabled;
         if (SaveDirBox.Text.Trim() == AppPaths.DefaultSaveDirectory) _settings.Capture.SaveDirectory = "";
+        var modelDirText = OcrModelDirBox.Text.Trim();
+        _settings.General.OcrModelDirectory = string.Equals(modelDirText, AppPaths.DefaultModelsRootDirectory, StringComparison.OrdinalIgnoreCase)
+            ? ""
+            : modelDirText;
     }
 
     private static string StripScheme(string host)
@@ -213,6 +253,28 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void OnBrowseOcrModelDir(object sender, RoutedEventArgs e)
+    {
+        var initial = EffectiveOcrModelsRootDir;
+        try { Directory.CreateDirectory(initial); } catch { }
+        var dialog = new OpenFolderDialog { InitialDirectory = initial, Title = "选择离线 OCR 模型下载与储存目录" };
+        if (dialog.ShowDialog(this) == true)
+        {
+            OcrModelDirBox.Text = dialog.FolderName;
+            _settings.General.OcrModelDirectory = string.Equals(dialog.FolderName, AppPaths.DefaultModelsRootDirectory, StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : dialog.FolderName;
+            UpdateOcrEngineStatus();
+        }
+    }
+
+    private void OnOpenOcrModelDir(object sender, RoutedEventArgs e)
+    {
+        var dir = EffectiveOcrModelsRootDir;
+        Directory.CreateDirectory(dir);
+        Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+    }
+
     private void OnHyperlink(object sender, RequestNavigateEventArgs e)
     {
         Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
@@ -231,15 +293,19 @@ public partial class SettingsWindow : Window
     private async void OnDownloadOcrModels(object sender, RoutedEventArgs e)
     {
         CollectUnboundValues();
+        var variant = SelectedOcrVariant;
+        var rootDir = EffectiveOcrModelsRootDir;
         DownloadOcrModelsButton.IsEnabled = false;
+        OcrModelVariantBox.IsEnabled = false;
         OcrEngineStatusText.Foreground = Brushes.Gray;
         var progress = new Progress<string>(msg => OcrEngineStatusText.Text = msg);
         try
         {
             using var http = ProxyHttpClientFactory.Create(
                 _settings.Network.ToProxySettings(),
-                TimeSpan.FromSeconds(Math.Max(60, _settings.Network.TimeoutSeconds)));
-            await PaddleOcrModelManager.DownloadModelsAsync(http, AppPaths.ModelsDirectory, progress);
+                TimeSpan.FromSeconds(Math.Max(300, _settings.Network.TimeoutSeconds)));
+            await PaddleOcrModelManager.DownloadVariantAsync(http, variant, rootDir, progress);
+            WindowsOfflineOcrService.Configure(() => (_settings.General.OcrModelVariant, _settings.General.OcrModelDirectory));
             WindowsOfflineOcrService.ResetPaddleEngineCache();
             UpdateOcrEngineStatus();
         }
@@ -251,6 +317,7 @@ public partial class SettingsWindow : Window
         finally
         {
             DownloadOcrModelsButton.IsEnabled = true;
+            OcrModelVariantBox.IsEnabled = true;
         }
     }
 
