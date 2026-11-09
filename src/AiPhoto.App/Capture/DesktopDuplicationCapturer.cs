@@ -67,12 +67,15 @@ public sealed class DesktopDuplicationCapturer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var output = _outputs.FirstOrDefault(o => o.Bounds.Contains(screenRect.X + screenRect.Width / 2, screenRect.Y + screenRect.Height / 2));
-        if (output is null) return null;
+        if (output is null) return GdiCapturer.Capture(screenRect);
 
         var local = screenRect.Offset(-output.Bounds.X, -output.Bounds.Y).Intersect(new PixelRect(0, 0, output.Bounds.Width, output.Bounds.Height));
+        if (local.Width != screenRect.Width || local.Height != screenRect.Height)
+            return GdiCapturer.Capture(screenRect);
+
         var frame = output.Read(local, ensureFresh: false);
-        if (frame is null) return null;
-        if (!output.LastFramePresented && IsBlank(frame.Value)) return GdiCapturer.Capture(screenRect);
+        if (frame is null || (!output.LastFramePresented && IsBlank(frame.Value)))
+            return GdiCapturer.Capture(screenRect);
 
         if (frame.Value.Hdr is { } hdr)
         {

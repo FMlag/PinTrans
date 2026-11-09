@@ -346,4 +346,44 @@ public class ScrollStitcherTests
         for (var x = 0; x < Width; x++) other.SetPixel(x, 299, Bgra32.FromRgb(0, 0, 0));
         Assert.NotEqual(StitchStatus.Appended, stitcher.AddFrame(other).Status);
     }
+
+    [Fact]
+    public void Compose_ToleratesWideHighDpiScrollbarStaticSidebarAndHoverBand()
+    {
+        var page = MakePage(1200, seed: 42);
+        var scenario = new Scenario(page, 400, MakeFixedBand(36, 5), MakeFixedBand(24, 6));
+        var stitcher = new ScrollStitcher();
+
+        var f0 = scenario.Frame(0);
+        var f1 = scenario.Frame(80);
+
+        // 1. Wide 36px high-DPI scrollbar (> IgnoreRightColumns=24) that moves between f0 and f1
+        for (var y = 36; y < 400; y++)
+        for (var x = Width - 36; x < Width; x++)
+        {
+            f0.SetPixel(x, y, y is >= 50 and < 110 ? Bgra32.FromRgb(80, 80, 80) : Bgra32.FromRgb(235, 235, 235));
+            f1.SetPixel(x, y, y is >= 90 and < 150 ? Bgra32.FromRgb(80, 80, 80) : Bgra32.FromRgb(235, 235, 235));
+        }
+
+        // 2. Static left sidebar (x = 0..48) that stays fixed in screen coordinates while the right 75% scrolls
+        for (var y = 36; y < 436; y++)
+        for (var x = 0; x < 48; x++)
+        {
+            var c = Bgra32.FromRgb((byte)(40 + (y % 50)), (byte)(60 + (x % 30)), 90);
+            f0.SetPixel(x, y, c);
+            f1.SetPixel(x, y, c);
+        }
+
+        // 3. Mouse cursor hover highlight band (24 rows at y = 200..224 in f1)
+        for (var y = 200; y < 224; y++)
+        for (var x = 60; x < Width - 40; x++)
+        {
+            f1.SetPixel(x, y, Bgra32.FromRgb(230, 240, 255));
+        }
+
+        Assert.Equal(StitchStatus.First, stitcher.AddFrame(f0).Status);
+        var r = stitcher.AddFrame(f1);
+        Assert.Equal(StitchStatus.Appended, r.Status);
+        Assert.Equal(80, r.Offset);
+    }
 }

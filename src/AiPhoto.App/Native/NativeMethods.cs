@@ -114,6 +114,7 @@ internal static partial class NativeMethods
     public const int VK_LBUTTON = 0x01;
     public const int VK_ESCAPE = 0x1B;
     public const uint WM_MOUSEWHEEL = 0x020A;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
     public const uint INPUT_MOUSE = 0;
     public const uint MOUSEEVENTF_WHEEL = 0x0800;
 
@@ -123,9 +124,15 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial IntPtr WindowFromPoint(POINT Point);
 
+    [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    public static partial IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct MOUSEINPUT

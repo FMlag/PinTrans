@@ -31,6 +31,7 @@ public sealed class LongCaptureSession
     private volatile bool _finishRequested;
     private bool _postWheelSucceededOnce;
     private bool _useSendInputFallback;
+    private bool _parkedCursorForFallback;
     private bool _completed;
 
     public LongCaptureSession(PixelRect rect, ScreenCaptureService captureService, CaptureSettings settings, Action<Bgra32Image> onCompleted)
@@ -51,7 +52,11 @@ public sealed class LongCaptureSession
         _panel.AutoScrollChanged += (_, on) => SetAutoScroll(on);
         _panel.FinishRequested += (_, _) => _finishRequested = true;
         _panel.CancelRequested += (_, _) => Cancel();
-        _panel.SourceInitialized += (_, _) => PhysicalPlacement.ExcludeFromCapture(_panel);
+        _panel.SourceInitialized += (_, _) =>
+        {
+            PhysicalPlacement.MakeNoActivate(_panel);
+            PhysicalPlacement.ExcludeFromCapture(_panel);
+        };
         _panel.Loaded += (_, _) => PositionPanel();
         // The panel can be closed by the user (Alt+F4 once it has been activated by a click). Without this the
         // capture loop, the DXGI duplication and the click-through red frame would live on with no way to stop them.
@@ -68,6 +73,10 @@ public sealed class LongCaptureSession
 
     private void SetAutoScroll(bool on)
     {
+        if (on)
+        {
+            _parkedCursorForFallback = false;
+        }
         _autoScroll = on;
     }
 
@@ -126,8 +135,12 @@ public sealed class LongCaptureSession
                 Bgra32Image? frame;
                 if (_autoScroll)
                 {
-                    SendWheel(-120 * notches);
-                    frame = await CaptureSettledAsync(capturer, settle, ct);
+                    if (!SendWheel(-120 * notches))
+                    {
+                        await Task.Delay(70, ct);
+                        continue;
+                    }
+                    frame = await CaptureSettledAsync(capturer, previous, settle, ct);
                 }
                 else
                 {
@@ -150,11 +163,12 @@ public sealed class LongCaptureSession
                     case StitchStatus.NoChange when _autoScroll:
                         if (!_postWheelSucceededOnce && !_useSendInputFallback)
                         {
-                            // Direct WM_MOUSEWHEEL was ignored by this target window; fall back to transient SendInput.
+                            // Direct WM_MOUSEWHEEL was ignored by this target window; fall back to hardware SendInput.
                             _useSendInputFallback = true;
+                            _parkedCursorForFallback = false;
                             break;
                         }
-                        if (++noChange >= 3)
+                        if (++noChange >= 4)
                         {
                             // The page stopped moving: we reached the end.
                             _autoScroll = false;
@@ -168,7 +182,7 @@ public sealed class LongCaptureSession
                             // Scrolled further than one viewport: step back and use smaller steps.
                             SendWheel(120 * notches);
                             notches = 1;
-                            previous = await CaptureSettledAsync(capturer, settle, ct);
+                            previous = await CaptureSettledAsync(capturer, previous, settle, ct);
                         }
                         Report("滚动过快或内容发生变化，请放慢滚动速度（向上滚动的内容不会被记录）。");
                         break;
@@ -202,7 +216,7 @@ public sealed class LongCaptureSession
     }
 
     /// <summary>Waits until two consecutive captures are identical (smooth scrolling finished).</summary>
-    private async Task<Bgra32Image?> CaptureSettledAsync(IRegionCapturer capturer, int settleMs, CancellationToken ct)
+    private async Task<Bgra32Image?> CaptureSettledAsync(IRegionCapturer capturer, Bgra32Image? beforeScroll, int settleMs, CancellationToken ct)
     {
         await Task.Delay(settleMs / 2, ct);
         var last = capturer.Capture(_rect);
@@ -213,33 +227,44 @@ public sealed class LongCaptureSession
                 _ = _dispatcher.BeginInvoke(Cancel);
                 return last;
             }
-            await Task.Delay(Math.Max(30, settleMs / 3), ct);
+            await Task.Delay(Math.Max(35, settleMs / 3), ct);
             if (_finishRequested) break;
             var next = capturer.Capture(_rect);
             if (next is null) continue;
-            if (last is not null && SamePixels(last, next)) return next;
+            if (last is not null && SamePixels(last, next))
+            {
+                // Give slow-starting windows a couple extra ticks (~150ms) to begin moving before declaring NoChange.
+                if (beforeScroll is not null && SamePixels(next, beforeScroll) && i < 2)
+                {
+                    last = next;
+                    continue;
+                }
+                return next;
+            }
             last = next;
         }
         return last;
     }
 
-    private void SendWheel(int delta)
+    private bool SendWheel(int delta)
     {
         if (!_useSendInputFallback && TryPostWheelToRegion(delta))
         {
-            return;
+            return true;
         }
-        SendWheelWithCursorRestore(delta);
+        return SendWheelWithFallback(delta);
     }
 
     /// <summary>
-    /// Posts <c>WM_MOUSEWHEEL</c> directly to the window at the center of the capture region so the target
-    /// scrolls even when the mouse cursor is outside the capture region (e.g. hovering over the "完成" button).
+    /// Sends <c>WM_MOUSEWHEEL</c> directly to the underlying target window at the center of the capture region
+    /// (skipping our own <see cref="LongCaptureFrame"/> and <see cref="LongCapturePanel"/> overlays) so the target
+    /// scrolls even when the mouse cursor is outside the capture region.
     /// </summary>
     private bool TryPostWheelToRegion(int delta)
     {
         var (targetX, targetY) = GetScrollTargetPoint();
-        var hwnd = WindowFromPoint(new POINT { X = targetX, Y = targetY });
+        var (topHwnd, childHwnd) = FindTargetWindowAtPoint(targetX, targetY);
+        var hwnd = childHwnd != IntPtr.Zero ? childHwnd : topHwnd;
         if (hwnd == IntPtr.Zero) return false;
 
         var stepDelta = delta < 0 ? -120 : 120;
@@ -249,28 +274,95 @@ public sealed class LongCaptureSession
 
         for (var i = 0; i < steps; i++)
         {
-            if (!PostMessageW(hwnd, WM_MOUSEWHEEL, wParam, lParam))
-                return false;
+            if (SendMessageTimeoutW(hwnd, WM_MOUSEWHEEL, wParam, lParam, SMTO_ABORTIFHUNG, 50, out _) == IntPtr.Zero)
+            {
+                if (!PostMessageW(hwnd, WM_MOUSEWHEEL, wParam, lParam))
+                    return false;
+            }
         }
         return true;
     }
 
     /// <summary>
-    /// Fallback for windows that ignore posted <c>WM_MOUSEWHEEL</c>: briefly places the cursor over the
-    /// target point, injects hardware <c>MOUSEEVENTF_WHEEL</c>, and restores the cursor to its original position.
+    /// Finds the topmost visible window (and its deepest visible non-transparent child control) at <c>(x, y)</c>
+    /// that does not belong to our own process. Unlike <c>WindowFromPoint</c>, this never hits our own topmost
+    /// <see cref="LongCaptureFrame"/> overlay.
     /// </summary>
-    private void SendWheelWithCursorRestore(int delta)
+    private static (IntPtr TopHwnd, IntPtr ChildHwnd) FindTargetWindowAtPoint(int x, int y)
     {
-        // Do not touch the cursor while the user is holding the left mouse button (e.g. clicking Finish/Cancel).
-        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) return;
+        var currentPid = (uint)Environment.ProcessId;
+        var topHwnd = IntPtr.Zero;
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == currentPid) return true;
+            if (DwmGetWindowAttributeInt(hwnd, DWMWA_CLOAKED, out var cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+            if ((GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TRANSPARENT) != 0) return true;
+            if (!GetWindowRect(hwnd, out var r)) return true;
+            if (x >= r.Left && x < r.Right && y >= r.Top && y < r.Bottom)
+            {
+                topHwnd = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (topHwnd == IntPtr.Zero) return (IntPtr.Zero, IntPtr.Zero);
+
+        var bestChild = IntPtr.Zero;
+        var bestArea = long.MaxValue;
+        EnumChildWindows(topHwnd, (child, _) =>
+        {
+            if (!IsWindowVisible(child)) return true;
+            if ((GetWindowLongPtr(child, GWL_EXSTYLE).ToInt64() & WS_EX_TRANSPARENT) != 0) return true;
+            if (!GetWindowRect(child, out var cr)) return true;
+            if (x >= cr.Left && x < cr.Right && y >= cr.Top && y < cr.Bottom)
+            {
+                var area = (long)Math.Max(1, cr.Width) * Math.Max(1, cr.Height);
+                if (area >= 64 && area <= bestArea)
+                {
+                    bestArea = area;
+                    bestChild = child;
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        return (topHwnd, bestChild);
+    }
+
+    /// <summary>
+    /// Fallback for applications (e.g. WPF / DirectManipulation) that ignore synthetic <c>WM_MOUSEWHEEL</c> messages
+    /// unless the hardware mouse cursor is inside the window: parks the cursor at the target point once when fallback
+    /// engages, and never traps or pulls the cursor back when the user moves out to click Finish/Cancel.
+    /// </summary>
+    private bool SendWheelWithFallback(int delta)
+    {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) return false;
 
         var (targetX, targetY) = GetScrollTargetPoint();
-        var hasSaved = GetCursorPos(out var savedPt);
-        var restoreCursor = hasSaved && (!_rect.Contains(savedPt.X, savedPt.Y) || (_panelRect.Width > 0 && _panelRect.Contains(savedPt.X, savedPt.Y)));
-
-        if (restoreCursor)
+        if (!_parkedCursorForFallback)
         {
+            _parkedCursorForFallback = true;
             SetCursorPos(targetX, targetY);
+            Thread.Sleep(15);
+        }
+        else if (GetCursorPos(out var pt))
+        {
+            var onPanel = _panelRect.Width > 0 && _panelRect.Contains(pt.X, pt.Y);
+            if (onPanel)
+            {
+                // User moved the cursor onto the control panel to click Finish/Cancel: pause wheel injection.
+                return false;
+            }
+            if (!_rect.Contains(pt.X, pt.Y))
+            {
+                // User moved the cursor outside the region: try message posting without touching their cursor.
+                TryPostWheelToRegion(delta);
+                return false;
+            }
         }
 
         var input = new INPUT
@@ -279,12 +371,7 @@ public sealed class LongCaptureSession
             u = new INPUTUNION { mi = new MOUSEINPUT { mouseData = delta, dwFlags = MOUSEEVENTF_WHEEL } },
         };
         SendInput(1, [input], System.Runtime.InteropServices.Marshal.SizeOf<INPUT>());
-
-        if (restoreCursor)
-        {
-            Thread.Sleep(15);
-            SetCursorPos(savedPt.X, savedPt.Y);
-        }
+        return true;
     }
 
     private static bool SamePixels(Bgra32Image a, Bgra32Image b)

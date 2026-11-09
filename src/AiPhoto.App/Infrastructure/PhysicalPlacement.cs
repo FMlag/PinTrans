@@ -41,6 +41,13 @@ public static class PhysicalPlacement
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_TOOLWINDOW));
     }
 
+    public static void MakeNoActivate(Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        var ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
+    }
+
     /// <summary>Disables Windows 11 rounded corners (they would clip pixel-exact overlays). No-op on Windows 10.</summary>
     public static void DisableRoundedCorners(Window window)
     {
