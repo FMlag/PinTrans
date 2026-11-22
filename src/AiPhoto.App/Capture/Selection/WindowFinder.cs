@@ -94,7 +94,7 @@ internal static class WindowFinder
             if (!GetWindowRect(child, out var r)) return true;
 
             var rect = PixelRect.FromLTRB(r.Left, r.Top, r.Right, r.Bottom).Intersect(parentBounds);
-            if (rect.Width < SnapIndex.MinCandidateSize || rect.Height < SnapIndex.MinCandidateSize) return true;
+            if (rect.Width < SnapIndex.MinChildWidth || rect.Height < SnapIndex.MinChildHeight) return true;
             if (SnapIndex.AreNearlyEqual(rect, parentBounds)) return true;
 
             classBuf.Clear();

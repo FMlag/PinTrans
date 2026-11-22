@@ -19,13 +19,13 @@ public static class EdgeRectDetector
     private const int MaxTextSearchRadiusX = 1600;
     private const int MaxTextSearchRadiusY = 360;
 
-    // Minimum dimensions for visual boxes so single characters, tiny icons, or 2-char fragments are never snapped.
-    private const int MinBoxWidth = 56;
-    private const int MinBoxHeight = 22;
-    private const int MinBoxArea = 1800;
-
-    // Minimum width for a standalone snapped text line (~4+ Chinese characters or a real phrase/sentence).
-    private const int MinTextLineWidth = 68;
+    // Base logical-pixel thresholds (at 100% DPI); scaled by monitor DPI at query time so 2K/4K displays
+    // keep block/panel-level snapping (>= ~120x60 logical px) instead of snapping to tiny buttons or single text lines.
+    private const int MinBoxWidth = SnapIndex.MinChildWidth;
+    private const int MinBoxHeight = SnapIndex.MinChildHeight;
+    private const int MinBoxArea = SnapIndex.MinChildArea;
+    private const int MinTextBlockWidth = SnapIndex.MinTextWidth;
+    private const int MinTextBlockHeight = SnapIndex.MinTextHeight;
 
     private static readonly ConditionalWeakTable<Bgra32Image, EdgeSnapContext> ContextCache = new();
 
@@ -42,31 +42,45 @@ public static class EdgeRectDetector
         => ContextCache.GetValue(image, static img => new EdgeSnapContext(img));
 
     /// <summary>
-    /// Detects snappable text lines/paragraphs and visual boxes containing <c>(x, y)</c> within <paramref name="clipBounds"/>.
+    /// Detects snappable multi-line text blocks and block/panel-sized visual boxes containing <c>(x, y)</c>
+    /// within <paramref name="clipBounds"/>, scaled for <paramref name="dpiScale"/>.
     /// </summary>
-    public static IReadOnlyList<SnapCandidate> DetectAroundPoint(Bgra32Image image, int x, int y, PixelRect clipBounds)
+    public static IReadOnlyList<SnapCandidate> DetectAroundPoint(
+        Bgra32Image image,
+        int x,
+        int y,
+        PixelRect clipBounds,
+        double dpiScale = 1.0)
     {
+        var scale = Math.Clamp(dpiScale, 1.0, 4.0);
+        var minW = (int)Math.Round(MinBoxWidth * scale);
+        var minH = (int)Math.Round(MinBoxHeight * scale);
         var bounds = clipBounds.IsEmpty ? image.Bounds : clipBounds.Intersect(image.Bounds);
-        if (!bounds.Contains(x, y) || bounds.Width < MinBoxWidth || bounds.Height < MinBoxHeight) return [];
+        if (!bounds.Contains(x, y) || bounds.Width < minW || bounds.Height < minH) return [];
 
         var ctx = GetOrCreateContext(image);
         var results = new List<SnapCandidate>(6);
 
+        var radiusScale = Math.Min(scale, 2.0);
+        var textRadX = (int)Math.Round(MaxTextSearchRadiusX * radiusScale);
+        var textRadY = (int)Math.Round(MaxTextSearchRadiusY * radiusScale);
         var textRoi = PixelRect.FromLTRB(
-            Math.Max(bounds.X, x - MaxTextSearchRadiusX),
-            Math.Max(bounds.Y, y - MaxTextSearchRadiusY),
-            Math.Min(bounds.Right, x + MaxTextSearchRadiusX),
-            Math.Min(bounds.Bottom, y + MaxTextSearchRadiusY));
+            Math.Max(bounds.X, x - textRadX),
+            Math.Max(bounds.Y, y - textRadY),
+            Math.Min(bounds.Right, x + textRadX),
+            Math.Min(bounds.Bottom, y + textRadY));
 
-        var detectedTextRect = DetectTextRegions(ctx, x, y, textRoi, results);
+        var detectedTextRect = DetectTextRegions(ctx, x, y, textRoi, scale, results);
 
+        var boxRadX = (int)Math.Round(MaxBoxSearchRadiusX * radiusScale);
+        var boxRadY = (int)Math.Round(MaxBoxSearchRadiusY * radiusScale);
         var boxRoi = PixelRect.FromLTRB(
-            Math.Max(bounds.X, x - MaxBoxSearchRadiusX),
-            Math.Max(bounds.Y, y - MaxBoxSearchRadiusY),
-            Math.Min(bounds.Right, x + MaxBoxSearchRadiusX),
-            Math.Min(bounds.Bottom, y + MaxBoxSearchRadiusY));
+            Math.Max(bounds.X, x - boxRadX),
+            Math.Max(bounds.Y, y - boxRadY),
+            Math.Min(bounds.Right, x + boxRadX),
+            Math.Min(bounds.Bottom, y + boxRadY));
 
-        DetectVisualBoxes(ctx, x, y, boxRoi, detectedTextRect, results);
+        DetectVisualBoxes(ctx, x, y, boxRoi, detectedTextRect, scale, results);
 
         return results;
     }
@@ -196,10 +210,11 @@ public static class EdgeRectDetector
     // ------------------------------------------------------------------ text line & paragraph detection
 
     /// <summary>
-    /// Detects a full text line and/or multi-line paragraph at <c>(x, y)</c> using <c>O(1)</c> integral stroke queries,
+    /// Detects a multi-line text block / paragraph at <c>(x, y)</c> using <c>O(1)</c> integral stroke queries,
     /// two-pass full-width stabilization, and column-overlap validation so multi-column layouts never merge across gutters.
+    /// Standalone single text lines are intentionally not emitted to keep snapping at block/panel granularity.
     /// </summary>
-    private static PixelRect DetectTextRegions(EdgeSnapContext ctx, int x, int y, PixelRect roi, List<SnapCandidate> results)
+    private static PixelRect DetectTextRegions(EdgeSnapContext ctx, int x, int y, PixelRect roi, double scale, List<SnapCandidate> results)
     {
         var image = ctx.Image;
         var rx0 = roi.X;
@@ -208,47 +223,58 @@ public static class EdgeRectDetector
         var ry1 = roi.Bottom;
         var w = rx1 - rx0;
         var h = ry1 - ry0;
-        if (w < MinTextLineWidth || h < 12) return default;
 
-        // Check if (x, y) is near glyph strokes (within +-16px vertically and +-32px horizontally) in O(height) via prefix sums.
+        var minTextWidth = (int)Math.Round(MinTextBlockWidth * scale);
+        var minTextHeight = (int)Math.Round(MinTextBlockHeight * scale);
+        var minTextArea = (long)Math.Round(MinBoxArea * scale * scale);
+        if (w < minTextWidth || h < minTextHeight) return default;
+
+        // Check if (x, y) is near glyph strokes in O(height) via prefix sums.
+        var nearY = (int)Math.Round(16 * scale);
+        var nearX = (int)Math.Round(32 * scale);
         var nearTransitions = 0;
-        var ny0 = Math.Max(ry0, y - 16);
-        var ny1 = Math.Min(ry1 - 1, y + 16);
-        var nx0 = Math.Max(rx0 + 2, x - 32);
-        var nx1 = Math.Min(rx1 - 2, x + 32);
+        var ny0 = Math.Max(ry0, y - nearY);
+        var ny1 = Math.Min(ry1 - 1, y + nearY);
+        var nx0 = Math.Max(rx0 + 2, x - nearX);
+        var nx1 = Math.Min(rx1 - 2, x + nearX);
         for (var py = ny0; py <= ny1; py++)
         {
             nearTransitions += ctx.CountRowStrokes(py, nx0, nx1);
         }
         if (nearTransitions < 20) return default;
 
-        // Pass 1: Find initial vertical bounds [lineTop, lineBottom] around (x, y) using a local 280px window.
-        var initBandX0 = Math.Max(rx0 + 2, x - 140);
-        var initBandX1 = Math.Min(rx1 - 2, x + 140);
-        Span<bool> rowActive = stackalloc bool[h];
+        // Pass 1: Find initial vertical bounds [lineTop, lineBottom] around (x, y) using a local window.
+        var initHalfBand = (int)Math.Round(140 * scale);
+        var initBandX0 = Math.Max(rx0 + 2, x - initHalfBand);
+        var initBandX1 = Math.Min(rx1 - 2, x + initHalfBand);
+        Span<bool> rowActive = h <= 2048 ? stackalloc bool[h] : new bool[h];
         ComputeRowActivity(ctx, ry0, h, initBandX0, initBandX1, rowActive);
 
         var cy = Math.Clamp(y - ry0, 0, h - 1);
         if (!rowActive[cy])
         {
             // When the cursor is in the blank inter-line spacing between two lines of text, snap cy to the
-            // nearest active text row (within +-16px) so moving from one line to the next never drops to full-screen.
-            var nearest = FindNearestActiveRow(rowActive, cy, maxDistance: 16);
+            // nearest active text row so moving inside a paragraph never drops to full-screen.
+            var nearest = FindNearestActiveRow(rowActive, cy, maxDistance: nearY);
             if (nearest < 0) return default;
             cy = nearest;
         }
 
+        var rowGap = Math.Max(3, (int)Math.Round(3 * scale));
+        var minLineH = Math.Max(6, (int)Math.Round(8 * scale));
+        var maxLineH = (int)Math.Round(72 * scale);
+
         var lineTop = cy;
         var lineBottom = cy;
-        while (lineTop > 0 && HasActiveWithin(rowActive, lineTop - 1, -1, maxGap: 3)) lineTop--;
-        while (lineBottom < h - 1 && HasActiveWithin(rowActive, lineBottom + 1, +1, maxGap: 3)) lineBottom++;
+        while (lineTop > 0 && HasActiveWithin(rowActive, lineTop - 1, -1, maxGap: rowGap)) lineTop--;
+        while (lineBottom < h - 1 && HasActiveWithin(rowActive, lineBottom + 1, +1, maxGap: rowGap)) lineBottom++;
 
         var lineHeight = lineBottom - lineTop + 1;
-        if (lineHeight < 8 || lineHeight > 72) return default;
+        if (lineHeight < minLineH || lineHeight > maxLineH) return default;
 
-        // Pass 1 horizontal scan: use generous minimum word gap (at least 24px) even if the first character at the
+        // Pass 1 horizontal scan: use generous minimum word gap even if the first character at the
         // start of the line was short (e.g. '一', '-', 'a'), so we never stop early before the end of the line.
-        if (!FindLineHorizontalSpan(image, rx0, rx1, ry0 + lineTop, ry0 + lineBottom, x, Math.Max(16, lineHeight), out var lineLeft, out var lineRight))
+        if (!FindLineHorizontalSpan(image, rx0, rx1, ry0 + lineTop, ry0 + lineBottom, x, Math.Max((int)Math.Round(16 * scale), lineHeight), out var lineLeft, out var lineRight))
             return default;
 
         // Pass 2 stabilization: Re-evaluate vertical row activity across the entire detected horizontal span [lineLeft..lineRight]
@@ -258,10 +284,10 @@ public static class EdgeRectDetector
         if (spanBandX1 - spanBandX0 >= 24)
         {
             ComputeRowActivity(ctx, ry0, h, spanBandX0, spanBandX1, rowActive);
-            while (lineTop > 0 && HasActiveWithin(rowActive, lineTop - 1, -1, maxGap: 3)) lineTop--;
-            while (lineBottom < h - 1 && HasActiveWithin(rowActive, lineBottom + 1, +1, maxGap: 3)) lineBottom++;
+            while (lineTop > 0 && HasActiveWithin(rowActive, lineTop - 1, -1, maxGap: rowGap)) lineTop--;
+            while (lineBottom < h - 1 && HasActiveWithin(rowActive, lineBottom + 1, +1, maxGap: rowGap)) lineBottom++;
             lineHeight = lineBottom - lineTop + 1;
-            if (lineHeight is >= 8 and <= 72)
+            if (lineHeight >= minLineH && lineHeight <= maxLineH)
             {
                 FindLineHorizontalSpan(image, rx0, rx1, ry0 + lineTop, ry0 + lineBottom, x, lineHeight, out lineLeft, out lineRight);
             }
@@ -276,25 +302,20 @@ public static class EdgeRectDetector
             Math.Min(roi.Right, lineRight + 5),
             Math.Min(roi.Bottom, ry0 + lineBottom + 3));
 
-        // Only emit the single-line candidate if it is a real phrase/line (not 1-3 isolated characters or a vertical strip).
-        var isFullTextLine = lineRect.Width >= Math.Max(MinTextLineWidth, lineHeight * 3.5) &&
-                             lineRect.Width >= lineRect.Height * 2.2;
-        if (isFullTextLine)
-        {
-            results.Add(new SnapCandidate(lineRect, SnapKind.TextBlock, SnapSource.ImageEdge, Depth: 3, Label: "文本行"));
-        }
-
         // Expand vertically to adjacent text lines that belong to the same column & paragraph/block.
-        var maxLineGap = Math.Clamp((int)(lineHeight * 0.95), 5, 28);
+        var maxLineGap = Math.Clamp((int)(lineHeight * 1.15), (int)Math.Round(5 * scale), (int)Math.Round(32 * scale));
         var blockTop = lineTop;
         var blockBottom = lineBottom;
         var blockLeft = lineLeft;
         var blockRight = lineRight;
         var lineCount = 1;
 
-        var paraBandX0 = Math.Max(rx0 + 2, Math.Min(x - 160, lineLeft));
-        var paraBandX1 = Math.Min(rx1 - 2, Math.Max(x + 160, lineRight));
+        var paraHalfBand = (int)Math.Round(160 * scale);
+        var paraBandX0 = Math.Max(rx0 + 2, Math.Min(x - paraHalfBand, lineLeft));
+        var paraBandX1 = Math.Min(rx1 - 2, Math.Max(x + paraHalfBand, lineRight));
         ComputeRowActivity(ctx, ry0, h, paraBandX0, paraBandX1, rowActive);
+
+        var columnMarginTol = (int)Math.Round(36 * scale);
 
         // Scan upwards for adjacent lines in the same column
         var probeY = blockTop - 1;
@@ -305,12 +326,12 @@ public static class EdgeRectDetector
             if (probeY < 0 || gap > maxLineGap || !rowActive[probeY]) break;
             var prevBottom = probeY;
             var prevTop = prevBottom;
-            while (prevTop > 0 && HasActiveWithin(rowActive, prevTop - 1, -1, maxGap: 3)) prevTop--;
+            while (prevTop > 0 && HasActiveWithin(rowActive, prevTop - 1, -1, maxGap: rowGap)) prevTop--;
             var prevH = prevBottom - prevTop + 1;
             if (prevH < 6 || prevH > lineHeight * 2) break;
             var seedX = Math.Clamp(x, blockLeft, blockRight);
             if (FindLineHorizontalSpan(image, rx0, rx1, ry0 + prevTop, ry0 + prevBottom, seedX, Math.Max(lineHeight, prevH), out var l, out var r) &&
-                BelongsToSameColumn(blockLeft, blockRight, l, r))
+                BelongsToSameColumn(blockLeft, blockRight, l, r, columnMarginTol))
             {
                 blockTop = prevTop;
                 blockLeft = Math.Min(blockLeft, l);
@@ -330,12 +351,12 @@ public static class EdgeRectDetector
             if (probeY >= h || gap > maxLineGap || !rowActive[probeY]) break;
             var nextTop = probeY;
             var nextBottom = nextTop;
-            while (nextBottom < h - 1 && HasActiveWithin(rowActive, nextBottom + 1, +1, maxGap: 3)) nextBottom++;
+            while (nextBottom < h - 1 && HasActiveWithin(rowActive, nextBottom + 1, +1, maxGap: rowGap)) nextBottom++;
             var nextH = nextBottom - nextTop + 1;
             if (nextH < 6 || nextH > lineHeight * 2) break;
             var seedX = Math.Clamp(x, blockLeft, blockRight);
             if (FindLineHorizontalSpan(image, rx0, rx1, ry0 + nextTop, ry0 + nextBottom, seedX, Math.Max(lineHeight, nextH), out var l, out var r) &&
-                BelongsToSameColumn(blockLeft, blockRight, l, r))
+                BelongsToSameColumn(blockLeft, blockRight, l, r, columnMarginTol))
             {
                 blockBottom = nextBottom;
                 blockLeft = Math.Min(blockLeft, l);
@@ -354,26 +375,25 @@ public static class EdgeRectDetector
                 Math.Min(roi.Right, blockRight + 6),
                 Math.Min(roi.Bottom, ry0 + blockBottom + 4));
 
-            // Reject narrow vertical strips ("上下两个字"): a multi-line block must have real horizontal width.
-            if (blockRect.Width >= Math.Max(MinTextLineWidth, lineHeight * 3.5) &&
-                blockRect.Area >= 2400 &&
-                (!isFullTextLine || !SnapIndex.AreNearlyEqual(blockRect, lineRect)))
+            if (blockRect.Width >= minTextWidth &&
+                blockRect.Height >= minTextHeight &&
+                blockRect.Area >= minTextArea)
             {
                 results.Add(new SnapCandidate(blockRect, SnapKind.TextBlock, SnapSource.ImageEdge, Depth: 2, Label: "文本块"));
                 return blockRect;
             }
         }
 
-        return isFullTextLine ? lineRect : default;
+        return lineRect.Width >= minTextWidth ? lineRect : default;
     }
 
-    private static bool BelongsToSameColumn(int blockLeft, int blockRight, int lineLeft, int lineRight)
+    private static bool BelongsToSameColumn(int blockLeft, int blockRight, int lineLeft, int lineRight, int marginTolerance)
     {
         var overlap = Math.Min(blockRight, lineRight) - Math.Max(blockLeft, lineLeft);
         if (overlap <= 0) return false;
         var minWidth = Math.Max(1, Math.Min(blockRight - blockLeft, lineRight - lineLeft));
         // Either significant horizontal overlap (>= 25% of narrower span) or aligned left margin.
-        return overlap * 4 >= minWidth || Math.Abs(blockLeft - lineLeft) <= 36;
+        return overlap * 4 >= minWidth || Math.Abs(blockLeft - lineLeft) <= marginTolerance;
     }
 
     private static void ComputeRowActivity(EdgeSnapContext ctx, int ry0, int h, int bandX0, int bandX1, Span<bool> rowActive)
@@ -491,15 +511,20 @@ public static class EdgeRectDetector
         int y,
         PixelRect roi,
         PixelRect detectedTextRect,
+        double scale,
         List<SnapCandidate> results)
     {
+        var minBoxW = (int)Math.Round(MinBoxWidth * scale);
+        var minBoxH = (int)Math.Round(MinBoxHeight * scale);
+        var minBoxArea = (long)Math.Round(MinBoxArea * scale * scale);
+
         var image = ctx.Image;
         var seed = SampleMedianColor(image, x, y, roi);
 
-        var leftEdges = FindCandidateEdgesHorizontal(image, x, y, roi, direction: -1, seed);
-        var rightEdges = FindCandidateEdgesHorizontal(image, x, y, roi, direction: +1, seed);
-        var topEdges = FindCandidateEdgesVertical(image, x, y, roi, direction: -1, seed);
-        var bottomEdges = FindCandidateEdgesVertical(image, x, y, roi, direction: +1, seed);
+        var leftEdges = FindCandidateEdgesHorizontal(ctx, x, y, roi, direction: -1, seed, scale);
+        var rightEdges = FindCandidateEdgesHorizontal(ctx, x, y, roi, direction: +1, seed, scale);
+        var topEdges = FindCandidateEdgesVertical(ctx, x, y, roi, direction: -1, seed, scale);
+        var bottomEdges = FindCandidateEdgesVertical(ctx, x, y, roi, direction: +1, seed, scale);
 
         if (leftEdges.Count == 0 || rightEdges.Count == 0 || topEdges.Count == 0 || bottomEdges.Count == 0)
             return;
@@ -510,12 +535,12 @@ public static class EdgeRectDetector
         foreach (var r in rightEdges)
         {
             var width = r - l;
-            if (width < MinBoxWidth) continue;
+            if (width < minBoxW) continue;
             foreach (var t in topEdges)
             foreach (var b in bottomEdges)
             {
                 var height = b - t;
-                if (height < MinBoxHeight || width * height < MinBoxArea) continue;
+                if (height < minBoxH || (long)width * height < minBoxArea) continue;
                 var rect = new PixelRect(l, t, width, height);
                 if (!rect.Contains(x, y)) continue;
                 if (SnapIndex.AreNearlyEqual(rect, roi)) continue;
@@ -558,19 +583,35 @@ public static class EdgeRectDetector
         }
     }
 
-    private static List<int> FindCandidateEdgesHorizontal(Bgra32Image image, int x, int y, PixelRect roi, int direction, Bgra32 seed)
+    private static List<int> FindCandidateEdgesHorizontal(
+        EdgeSnapContext ctx,
+        int x,
+        int y,
+        PixelRect roi,
+        int direction,
+        Bgra32 seed,
+        double scale)
     {
-        ReadOnlySpan<int> offsets = [0, -8, 8, -18, 18, -36, 36];
+        var image = ctx.Image;
+        ReadOnlySpan<int> offsets = [0, -10, 10, -24, 24, -44, 44];
         var votes = new List<int>(12);
         var limit = direction < 0 ? roi.X + 1 : roi.Right - 2;
+        var probeHalf = Math.Max(14, (int)Math.Round(18 * scale));
+        var dedupeTol = Math.Max(3, (int)Math.Round(3 * scale));
 
-        foreach (var dy in offsets)
+        foreach (var rawDy in offsets)
         {
-            var py = y + dy;
+            var py = y + (int)Math.Round(rawDy * scale);
             if (py <= roi.Y || py >= roi.Bottom - 1) continue;
             var rowOffset = py * image.Stride;
             var prevGrad = 0;
             var foundSeedDeparture = false;
+            var lineVotes = 0;
+
+            var y0 = Math.Max(roi.Y + 1, py - probeHalf);
+            var y1 = Math.Min(roi.Bottom - 1, py + probeHalf);
+            var span = y1 - y0;
+            if (span < 10) continue;
 
             for (var px = x + direction; direction < 0 ? px >= limit : px <= limit; px += direction)
             {
@@ -578,39 +619,71 @@ public static class EdgeRectDetector
                 var prevIdx = rowOffset + (px - direction) * 4;
                 var grad = ColorDistSq(image.Pixels, curIdx, prevIdx);
 
-                if (!foundSeedDeparture && dy == 0)
+                var isCandidate = false;
+                if (!foundSeedDeparture && rawDy == 0)
                 {
                     var curColor = image.GetPixel(px, py);
                     if (curColor.DistanceSquared(seed) >= 324 && grad >= 144)
                     {
                         foundSeedDeparture = true;
-                        AddEdgeVote(votes, direction < 0 ? px + 1 : px);
+                        isCandidate = true;
                     }
                 }
-
                 if (grad >= 324 && grad >= prevGrad)
                 {
-                    AddEdgeVote(votes, direction < 0 ? px + 1 : px);
-                    if (votes.Count >= 8) break;
+                    isCandidate = true;
                 }
                 prevGrad = grad;
+
+                if (!isCandidate) continue;
+
+                // Filter out text strokes and tiny icons in O(1): only accept columns that belong to a
+                // continuous vertical structural boundary segment around py.
+                var edgeX = direction < 0 ? px + 1 : px;
+                var bestHits = Math.Max(
+                    ctx.CountVertEdgeHits(px, y0, y1),
+                    ctx.CountVertEdgeHits(edgeX, y0, y1));
+                if (bestHits * 2 < span) continue;
+
+                if (AddEdgeVote(votes, edgeX, dedupeTol, maxVotes: 12))
+                {
+                    lineVotes++;
+                    if (lineVotes >= 4 || votes.Count >= 12) break;
+                }
             }
+            if (votes.Count >= 12) break;
         }
         return votes;
     }
 
-    private static List<int> FindCandidateEdgesVertical(Bgra32Image image, int x, int y, PixelRect roi, int direction, Bgra32 seed)
+    private static List<int> FindCandidateEdgesVertical(
+        EdgeSnapContext ctx,
+        int x,
+        int y,
+        PixelRect roi,
+        int direction,
+        Bgra32 seed,
+        double scale)
     {
-        ReadOnlySpan<int> offsets = [0, -10, 10, -24, 24, -48, 48];
+        var image = ctx.Image;
+        ReadOnlySpan<int> offsets = [0, -12, 12, -28, 28, -56, 56];
         var votes = new List<int>(12);
         var limit = direction < 0 ? roi.Y + 1 : roi.Bottom - 2;
+        var probeHalf = Math.Max(20, (int)Math.Round(24 * scale));
+        var dedupeTol = Math.Max(3, (int)Math.Round(3 * scale));
 
-        foreach (var dx in offsets)
+        foreach (var rawDx in offsets)
         {
-            var px = x + dx;
+            var px = x + (int)Math.Round(rawDx * scale);
             if (px <= roi.X || px >= roi.Right - 1) continue;
             var prevGrad = 0;
             var foundSeedDeparture = false;
+            var lineVotes = 0;
+
+            var x0 = Math.Max(roi.X + 1, px - probeHalf);
+            var x1 = Math.Min(roi.Right - 1, px + probeHalf);
+            var span = x1 - x0;
+            if (span < 12) continue;
 
             for (var py = y + direction; direction < 0 ? py >= limit : py <= limit; py += direction)
             {
@@ -618,34 +691,51 @@ public static class EdgeRectDetector
                 var prevIdx = (py - direction) * image.Stride + px * 4;
                 var grad = ColorDistSq(image.Pixels, curIdx, prevIdx);
 
-                if (!foundSeedDeparture && dx == 0)
+                var isCandidate = false;
+                if (!foundSeedDeparture && rawDx == 0)
                 {
                     var curColor = image.GetPixel(px, py);
                     if (curColor.DistanceSquared(seed) >= 324 && grad >= 144)
                     {
                         foundSeedDeparture = true;
-                        AddEdgeVote(votes, direction < 0 ? py + 1 : py);
+                        isCandidate = true;
                     }
                 }
-
                 if (grad >= 324 && grad >= prevGrad)
                 {
-                    AddEdgeVote(votes, direction < 0 ? py + 1 : py);
-                    if (votes.Count >= 8) break;
+                    isCandidate = true;
                 }
                 prevGrad = grad;
+
+                if (!isCandidate) continue;
+
+                // Filter out glyph tops/bottoms in O(1): only accept rows belonging to a continuous horizontal edge.
+                var edgeY = direction < 0 ? py + 1 : py;
+                var bestHits = Math.Max(
+                    ctx.CountHorizEdgeHits(py, x0, x1),
+                    ctx.CountHorizEdgeHits(edgeY, x0, x1));
+                if (bestHits * 2 < span) continue;
+
+                if (AddEdgeVote(votes, edgeY, dedupeTol, maxVotes: 12))
+                {
+                    lineVotes++;
+                    if (lineVotes >= 4 || votes.Count >= 12) break;
+                }
             }
+            if (votes.Count >= 12) break;
         }
         return votes;
     }
 
-    private static void AddEdgeVote(List<int> list, int coord)
+    private static bool AddEdgeVote(List<int> list, int coord, int tolerance, int maxVotes)
     {
         for (var i = 0; i < list.Count; i++)
         {
-            if (Math.Abs(list[i] - coord) <= 2) return;
+            if (Math.Abs(list[i] - coord) <= tolerance) return false;
         }
-        if (list.Count < 8) list.Add(coord);
+        if (list.Count >= maxVotes) return false;
+        list.Add(coord);
+        return true;
     }
 
     /// <summary>

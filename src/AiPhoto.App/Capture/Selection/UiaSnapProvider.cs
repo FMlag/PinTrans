@@ -156,6 +156,11 @@ internal sealed unsafe class UiaSnapProvider : IDisposable
                 catch (Exception ex)
                 {
                     Log.Warn($"UIA inspect window 0x{target.Hwnd:X} failed: {ex.Message}");
+                    if (!_disposed)
+                    {
+                        _index.SetWindowUiaCandidates(target.WindowIndex, []);
+                        _onWindowPopulated?.Invoke(target.WindowIndex);
+                    }
                 }
             }
         }
@@ -360,7 +365,7 @@ internal sealed unsafe class UiaSnapProvider : IDisposable
         if (VtblGetRect(el, slot: 75, out var rawRect) < 0)
             return false;
 
-        if (rawRect.Width < SnapIndex.MinCandidateSize || rawRect.Height < SnapIndex.MinCandidateSize)
+        if (rawRect.Width < SnapIndex.MinChildWidth || rawRect.Height < SnapIndex.MinChildHeight)
             return false;
 
         var canvasRect = PixelRect.FromLTRB(
@@ -369,13 +374,16 @@ internal sealed unsafe class UiaSnapProvider : IDisposable
             rawRect.Right - _virtualOriginX,
             rawRect.Bottom - _virtualOriginY).Intersect(windowCanvasBounds);
 
-        if (canvasRect.Width < SnapIndex.MinCandidateSize || canvasRect.Height < SnapIndex.MinCandidateSize)
+        if (canvasRect.Width < SnapIndex.MinChildWidth || canvasRect.Height < SnapIndex.MinChildHeight)
             return false;
         if (SnapIndex.AreNearlyEqual(canvasRect, windowCanvasBounds))
             return false;
 
         // Slot 53 of IUIAutomationElement: get_CachedControlType(out int)
         VtblGetInt(el, slot: 53, out var controlType);
+        // Skip structural chrome controls that are never useful snap targets.
+        if (controlType is 50014 or 50038) // ScrollBar, Separator
+            return false;
 
         // Slot 55 of IUIAutomationElement: get_CachedName(out BSTR)
         string? name = null;

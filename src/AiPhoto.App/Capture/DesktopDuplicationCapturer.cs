@@ -32,6 +32,9 @@ public sealed class DesktopDuplicationCapturer : IDisposable
 
     public IReadOnlyList<PixelRect> MonitorBounds => _outputs.Select(o => o.Bounds).ToList();
 
+    internal static bool IsHdrColorSpaceType(ColorSpaceType colorSpace)
+        => colorSpace is ColorSpaceType.RgbFullG2084NoneP2020 or ColorSpaceType.RgbFullG10NoneP709;
+
     /// <summary>Captures every monitor and returns a frozen snapshot of the virtual desktop.</summary>
     public ScreenSnapshot CaptureAll()
     {
@@ -42,17 +45,52 @@ public sealed class DesktopDuplicationCapturer : IDisposable
 
         foreach (var output in _outputs)
         {
-            var frame = output.Read(PixelRect.FromLTRB(0, 0, output.Bounds.Width, output.Bounds.Height), ensureFresh: true);
-            if (frame is null || IsBlank(frame.Value))
+            var fullRect = PixelRect.FromLTRB(0, 0, output.Bounds.Width, output.Bounds.Height);
+            var frame = output.Read(fullRect, ensureFresh: true);
+            var dxgiDegradedHdr = output.IsHdrColorSpace && frame is { Hdr: null };
+            var dxgiBlankOrMissing = frame is null || IsBlank(frame.Value);
+
+            if (dxgiBlankOrMissing || dxgiDegradedHdr)
             {
-                // A freshly created duplication sometimes hands out an all-black surface that was never
-                // presented (static desktop, some drivers). GDI always sees the current desktop (SDR only).
-                Diagnostics.Log.Warn($"Desktop duplication returned {(frame is null ? "no" : "a black")} frame for {output.DeviceName} " +
-                                     $"(presented={output.LastFramePresented}); using GDI for this monitor.");
+                var reason = frame is null
+                    ? "no frame"
+                    : dxgiBlankOrMissing
+                        ? $"a black frame (presented={output.LastFramePresented})"
+                        : $"non-FP16 format ({output.Format}) on an HDR monitor";
+
+                var wgc = WgcMonitorCapturer.TryCaptureMonitor(
+                    output.MonitorHandle,
+                    output.Device,
+                    output.Context,
+                    requestHdr: output.IsHdrColorSpace,
+                    fullRect);
+
+                if (wgc is { } wgcTuple)
+                {
+                    var wgcFrame = new RawFrame(wgcTuple.Sdr, wgcTuple.Hdr);
+                    if (!IsBlank(wgcFrame))
+                    {
+                        Diagnostics.Log.Warn($"Desktop duplication returned {reason} for {output.DeviceName}; recovered with WGC ({(wgcFrame.Hdr is not null ? "FP16" : "BGRA")}).");
+                        monitors.Add(BuildMonitorCapture(output, wgcFrame, mapping, whiteLevels, backendPrefix: "WGC"));
+                        continue;
+                    }
+                }
+
+                // If DXGI had a non-blank BGRA frame on an HDR display and WGC was unavailable, still prefer DXGI over GDI.
+                if (!dxgiBlankOrMissing && frame is not null)
+                {
+                    Diagnostics.Log.Warn($"Desktop duplication returned {reason} for {output.DeviceName} and WGC fallback was unavailable; keeping DXGI BGRA frame.");
+                    monitors.Add(BuildMonitorCapture(output, frame.Value, mapping, whiteLevels, backendPrefix: "DXGI"));
+                    continue;
+                }
+
+                // Last resort: GDI always sees the current desktop (SDR only; washed out on HDR).
+                Diagnostics.Log.Warn($"Desktop duplication returned {reason} for {output.DeviceName} and WGC fallback failed; using GDI for this monitor.");
                 monitors.Add(new MonitorCapture { Bounds = output.Bounds, DeviceName = output.DeviceName, Sdr = GdiCapturer.Capture(output.Bounds) });
                 continue;
             }
-            monitors.Add(BuildMonitorCapture(output, frame.Value, mapping, whiteLevels));
+
+            monitors.Add(BuildMonitorCapture(output, frame!.Value, mapping, whiteLevels, backendPrefix: "DXGI"));
         }
 
         if (monitors.Count == 0) throw new InvalidOperationException("Desktop duplication returned no frames.");
@@ -74,14 +112,29 @@ public sealed class DesktopDuplicationCapturer : IDisposable
             return GdiCapturer.Capture(screenRect);
 
         var frame = output.Read(local, ensureFresh: false);
-        if (frame is null || (!output.LastFramePresented && IsBlank(frame.Value)))
-            return GdiCapturer.Capture(screenRect);
+        var unusable = frame is null || (!output.LastFramePresented && IsBlank(frame.Value)) || (output.IsHdrColorSpace && frame.Value.Hdr is null);
+        if (unusable)
+        {
+            var wgc = WgcMonitorCapturer.TryCaptureMonitor(
+                output.MonitorHandle,
+                output.Device,
+                output.Context,
+                requestHdr: output.IsHdrColorSpace,
+                local);
+            if (wgc is { Hdr: { } wgcHdr })
+            {
+                var mapping = _toneMapping();
+                var (white, _) = WgcMonitorCapturer.ResolveSdrWhite(output.DeviceName, mapping, DisplayConfigHelper.GetSdrWhiteLevels());
+                return ToneMapper.ToSdr(wgcHdr, new ToneMapOptions { SdrWhiteNits = white, PeakNits = output.PeakNits, Operator = mapping.Operator });
+            }
+            if (wgc is { Sdr: { } wgcSdr }) return wgcSdr;
+            return frame is { Sdr: { } fallbackSdr } && !IsBlank(frame.Value) ? fallbackSdr : GdiCapturer.Capture(screenRect);
+        }
 
-        if (frame.Value.Hdr is { } hdr)
+        if (frame!.Value.Hdr is { } hdr)
         {
             var mapping = _toneMapping();
-            var white = mapping.SdrWhiteOverrideNits > 0 ? mapping.SdrWhiteOverrideNits
-                : DisplayConfigHelper.GetSdrWhiteLevels().GetValueOrDefault(output.DeviceName, ToneMapper.DefaultSdrWhiteNits);
+            var (white, _) = WgcMonitorCapturer.ResolveSdrWhite(output.DeviceName, mapping, DisplayConfigHelper.GetSdrWhiteLevels());
             return ToneMapper.ToSdr(hdr, new ToneMapOptions { SdrWhiteNits = white, PeakNits = output.PeakNits, Operator = mapping.Operator });
         }
         return frame.Value.Sdr;
@@ -117,13 +170,20 @@ public sealed class DesktopDuplicationCapturer : IDisposable
         return true;
     }
 
-    private static MonitorCapture BuildMonitorCapture(OutputDuplicator output, RawFrame frame, CaptureToneMapping mapping, Dictionary<string, float> whiteLevels)
+    private static MonitorCapture BuildMonitorCapture(
+        OutputDuplicator output,
+        RawFrame frame,
+        CaptureToneMapping mapping,
+        Dictionary<string, float> whiteLevels,
+        string backendPrefix)
     {
         if (frame.Hdr is { } hdr)
         {
-            var white = mapping.SdrWhiteOverrideNits > 0 ? mapping.SdrWhiteOverrideNits
-                : whiteLevels.GetValueOrDefault(output.DeviceName, ToneMapper.DefaultSdrWhiteNits);
+            var (white, whiteSource) = WgcMonitorCapturer.ResolveSdrWhite(output.DeviceName, mapping, whiteLevels);
             var sdr = ToneMapper.ToSdr(hdr, new ToneMapOptions { SdrWhiteNits = white, PeakNits = output.PeakNits, Operator = mapping.Operator });
+            Diagnostics.Log.Info($"Monitor {output.DeviceName} ({output.Bounds.Width}x{output.Bounds.Height}): " +
+                                 $"backend={backendPrefix}-FP16, hdrColorSpace={output.IsHdrColorSpace}, sdrWhite={white:F0} nits ({whiteSource}), " +
+                                 $"peak={output.PeakNits:F0} nits, op={mapping.Operator}");
             return new MonitorCapture
             {
                 Bounds = output.Bounds, DeviceName = output.DeviceName, IsHdr = true,
@@ -131,6 +191,8 @@ public sealed class DesktopDuplicationCapturer : IDisposable
             };
         }
 
+        Diagnostics.Log.Info($"Monitor {output.DeviceName} ({output.Bounds.Width}x{output.Bounds.Height}): " +
+                             $"backend={backendPrefix}-BGRA, hdrColorSpace={output.IsHdrColorSpace}");
         return new MonitorCapture { Bounds = output.Bounds, DeviceName = output.DeviceName, Sdr = frame.Sdr! };
     }
 
@@ -216,6 +278,7 @@ public sealed class DesktopDuplicationCapturer : IDisposable
             {
                 var desc = output.Description;
                 DeviceName = desc.DeviceName.TrimEnd('\0');
+                MonitorHandle = desc.Monitor;
                 var r = desc.DesktopCoordinates;
                 Bounds = PixelRect.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
 
@@ -223,7 +286,7 @@ public sealed class DesktopDuplicationCapturer : IDisposable
                 if (output6 is not null)
                 {
                     var d1 = output6.Description1;
-                    IsHdrColorSpace = d1.ColorSpace == ColorSpaceType.RgbFullG2084NoneP2020;
+                    IsHdrColorSpace = IsHdrColorSpaceType(d1.ColorSpace);
                     if (d1.MaxLuminance > 0) PeakNits = d1.MaxLuminance;
                 }
 
@@ -238,9 +301,13 @@ public sealed class DesktopDuplicationCapturer : IDisposable
         }
 
         public string DeviceName { get; }
+        public IntPtr MonitorHandle { get; }
         public PixelRect Bounds { get; }
         public bool IsHdrColorSpace { get; }
         public float PeakNits { get; } = 1000f;
+        public Format Format => _format;
+        public ID3D11Device Device => _device;
+        public ID3D11DeviceContext Context => _context;
 
         private void CreateDuplication()
         {
@@ -281,13 +348,14 @@ public sealed class DesktopDuplicationCapturer : IDisposable
         /// </summary>
         public RawFrame? Read(PixelRect rect, bool ensureFresh)
         {
-            if (!Acquire(ensureFresh ? 500 : 60)) return null;
+            if (!Acquire(ensureFresh ? 250 : 60, allowNudge: ensureFresh || !LastFramePresented)) return null;
             return CopyFromStaging(rect);
         }
 
-        private bool Acquire(int timeoutMs)
+        private bool Acquire(int timeoutMs, bool allowNudge)
         {
-            for (var attempt = 0; attempt < 3; attempt++)
+            var nudged = false;
+            for (var attempt = 0; attempt < 4; attempt++)
             {
                 if (_duplication is null)
                 {
@@ -295,12 +363,24 @@ public sealed class DesktopDuplicationCapturer : IDisposable
                     try { CreateDuplication(); } catch (SharpGen.Runtime.SharpGenException) { return false; }
                 }
 
-                // Waiting a little longer when the cached frame was never presented gives DWM the chance to deliver a real one.
-                var wait = !_hasFrame ? timeoutMs : LastFramePresented ? Math.Min(timeoutMs, 30) : Math.Min(timeoutMs, 200);
+                // Keep the very first probe snappy (80 ms) so a static desktop immediately nudges DWM instead of stalling.
+                var wait = !_hasFrame
+                    ? (attempt == 0 && allowNudge ? Math.Min(timeoutMs, 80) : timeoutMs)
+                    : LastFramePresented
+                        ? Math.Min(timeoutMs, 30)
+                        : Math.Max(timeoutMs, 200);
                 var hr = _duplication!.AcquireNextFrame((uint)wait, out var info, out var resource);
                 if (hr.Code == DxgiErrorWaitTimeout)
                 {
-                    // No new frame: the cached copy is still the current desktop image.
+                    // If we already have a genuinely presented frame, nothing changed and the cached copy is current.
+                    if (_hasFrame && LastFramePresented) return true;
+                    // On a static desktop, prompt DWM to composite one invisible (capture-excluded) frame and retry.
+                    if (allowNudge && !nudged)
+                    {
+                        nudged = true;
+                        WgcMonitorCapturer.NudgeDwmComposition(Bounds);
+                        continue;
+                    }
                     if (_hasFrame) return true;
                     continue;
                 }
@@ -318,13 +398,14 @@ public sealed class DesktopDuplicationCapturer : IDisposable
                     return _hasFrame;
                 }
 
-                var firstFrameWithoutPresent = false;
+                var unpresentedInitialFrame = false;
                 try
                 {
-                    // A frame with LastPresentTime == 0 only updated the mouse pointer; the surface is still valid.
+                    // A frame with LastPresentTime == 0 only updated the mouse pointer; on a freshly created
+                    // duplication its backing surface is often all-black until DWM actually presents.
                     if (info.LastPresentTime != 0 || !_hasFrame)
                     {
-                        firstFrameWithoutPresent = !_hasFrame && info.LastPresentTime == 0;
+                        unpresentedInitialFrame = info.LastPresentTime == 0;
                         LastFramePresented = info.LastPresentTime != 0;
                         using var texture = resource!.QueryInterface<ID3D11Texture2D>();
                         EnsureStaging(texture.Description);
@@ -338,9 +419,17 @@ public sealed class DesktopDuplicationCapturer : IDisposable
                     _duplication.ReleaseFrame();
                 }
 
-                // Some (hybrid GPU) drivers hand out a black initial surface that was never presented.
-                // Try once more briefly; if nothing new arrives the copied frame is kept (timeout path above).
-                if (firstFrameWithoutPresent && attempt == 0) continue;
+                // If DWM only handed out an unpresented initial frame (e.g. pointer-only metadata),
+                // nudge DWM once and drain up to 2 attempts so the next acquire returns real pixels.
+                if (unpresentedInitialFrame && allowNudge && attempt < 2)
+                {
+                    if (!nudged)
+                    {
+                        nudged = true;
+                        WgcMonitorCapturer.NudgeDwmComposition(Bounds);
+                    }
+                    continue;
+                }
                 return true;
             }
             return _hasFrame;

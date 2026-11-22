@@ -25,7 +25,10 @@ public sealed class ScreenCaptureService
         }
         catch (Exception ex)
         {
-            Log.Warn($"Desktop duplication failed, using GDI fallback: {ex}");
+            Log.Warn($"Desktop duplication failed, trying WGC fallback: {ex}");
+            var wgc = WgcMonitorCapturer.TryCaptureAll(CurrentToneMapping(), DisplayConfigHelper.GetSdrWhiteLevels());
+            if (wgc is not null) return wgc;
+            Log.Warn("WGC fallback unavailable, using GDI fallback.");
             return GdiCapturer.CaptureVirtualScreen();
         }
     }

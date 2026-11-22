@@ -58,13 +58,13 @@ public partial class CaptureWindow : Window
     private Rect? _displayedHoverRect;
     private bool _hoverAnimating;
     private long _lastAnimTick;
-    private long _expansionHoldUntilTick;
+    private readonly SnapHoverStabilizer _hoverStabilizer = new();
+    private readonly System.Windows.Threading.DispatcherTimer _hoverDwellTimer;
     private IReadOnlyList<SnapCandidate> _hoverCandidates = [];
     private int _hoverLevel;
-    private bool _manualLevelOverride;
-    private Point _manualLevelAnchor;
     private bool _selectionFromSnap;
     private (int X, int Y) _lastEdgePoint = (-99999, -99999);
+    private int _lastEdgeWindowIndex = int.MinValue;
     private IReadOnlyList<SnapCandidate>? _cachedEdgeCandidates;
     private Point _dragStart;
     private Rect _dragOrigin;
@@ -108,6 +108,13 @@ public partial class CaptureWindow : Window
         _snapMode = host.Settings.Capture.EffectiveSnapMode;
         _snapIndex = new SnapIndex(canvasBounds);
 
+        // Register monitors (with their real per-monitor DPI scale) BEFORE windows so child-control size filtering
+        // scales accurately on 125% / 150% / 200% HiDPI displays.
+        foreach (var m in snapshot.Monitors)
+        {
+            _snapIndex.AddMonitor(m.Bounds.Offset(-vb.X, -vb.Y), "全屏", GetMonitorDpiScale(m.Bounds));
+        }
+
         var uiaTargets = new List<(int WindowIndex, IntPtr Hwnd, PixelRect CanvasBounds)>(windows.Count);
         if (_snapMode != SnapMode.Disabled)
         {
@@ -121,10 +128,6 @@ public partial class CaptureWindow : Window
                 var idx = _snapIndex.AddWindow(winRect, w.Title, childHwnds);
                 if (w.Hwnd != IntPtr.Zero) uiaTargets.Add((idx, w.Hwnd, winRect));
             }
-        }
-        foreach (var m in snapshot.Monitors)
-        {
-            _snapIndex.AddMonitor(m.Bounds.Offset(-vb.X, -vb.Y), "全屏");
         }
         if (_snapMode == SnapMode.Smart)
         {
@@ -167,6 +170,12 @@ public partial class CaptureWindow : Window
         };
         UpdateUndoButtons();
 
+        _hoverDwellTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(20),
+        };
+        _hoverDwellTimer.Tick += OnHoverDwellTick;
+
         TextEditor.PreviewKeyDown += OnTextEditorKeyDown;
         TextEditor.LostKeyboardFocus += (_, _) => CommitText();
 
@@ -184,9 +193,30 @@ public partial class CaptureWindow : Window
         Closing += (_, _) =>
         {
             _closing = true;
+            _hoverDwellTimer.Stop();
             StopHoverAnimation();
             _uiaProvider?.Dispose();
         };
+    }
+
+    private static long NowMs() => Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
+
+    private static double GetMonitorDpiScale(PixelRect screenBounds)
+    {
+        try
+        {
+            var r = new RECT { Left = screenBounds.X, Top = screenBounds.Y, Right = screenBounds.Right, Bottom = screenBounds.Bottom };
+            var hMonitor = MonitorFromRect(ref r, MONITOR_DEFAULTTONEAREST);
+            if (hMonitor != IntPtr.Zero && GetDpiForMonitor(hMonitor, 0, out var dpiX, out _) == 0 && dpiX >= 96)
+            {
+                return Math.Clamp(dpiX / 96.0, 1.0, 4.0);
+            }
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException)
+        {
+            // Older Windows without shcore.dll: fall back to 100% scale.
+        }
+        return 1.0;
     }
 
     private void OnUiaWindowPopulated(int windowIndex)
@@ -199,7 +229,8 @@ public partial class CaptureWindow : Window
             var py = (int)_lastMouse.Y;
             if (_snapIndex.TopWindowIndexAt(px, py) == windowIndex)
             {
-                UpdateHover(_lastMouse, preserveLevel: _manualLevelOverride);
+                _cachedEdgeCandidates = null;
+                UpdateHover(_lastMouse, preserveLevel: _hoverStabilizer.IsManualOverride);
             }
         });
     }
@@ -565,6 +596,8 @@ public partial class CaptureWindow : Window
         HideToolbar();
         SizeLabel.Visibility = Visibility.Collapsed;
         _phase = Phase.Hover;
+        _hoverStabilizer.Reset();
+        _hoverDwellTimer.Stop();
         Cursor = Cursors.Cross;
         UpdateHover(_lastMouse);
         if (_host.Settings.Capture.ShowMagnifier) Magnifier.Visibility = Visibility.Visible;
@@ -575,6 +608,7 @@ public partial class CaptureWindow : Window
     {
         r = Rect.Intersect(r, new Rect(0, 0, Backdrop.Width, Backdrop.Height));
         if (r.IsEmpty) return;
+        _hoverDwellTimer.Stop();
         StopHoverAnimation();
         _selectionFromSnap = fromSnap;
         _selection = new Rect(Math.Round(r.X), Math.Round(r.Y), Math.Round(r.Width), Math.Round(r.Height));
@@ -610,19 +644,7 @@ public partial class CaptureWindow : Window
     {
         var px = Math.Clamp((int)p.X, 0, Math.Max(0, _snapshot.Composite.Width - 1));
         var py = Math.Clamp((int)p.Y, 0, Math.Max(0, _snapshot.Composite.Height - 1));
-
-        // Keep manual hierarchy level (from wheel/Tab) against tiny 1-3px hand jitter right before clicking.
-        if (_manualLevelOverride)
-        {
-            if (Math.Abs(p.X - _manualLevelAnchor.X) < 4 && Math.Abs(p.Y - _manualLevelAnchor.Y) < 4)
-            {
-                preserveLevel = true;
-            }
-            else
-            {
-                _manualLevelOverride = false;
-            }
-        }
+        var dpiScale = _snapIndex.GetDpiScaleAt(px, py);
 
         IReadOnlyList<SnapCandidate>? edgeCandidates = null;
         if (_snapMode == SnapMode.Smart)
@@ -630,45 +652,69 @@ public partial class CaptureWindow : Window
             var topWin = _snapIndex.TopWindowIndexAt(px, py);
             if (topWin >= 0) _uiaProvider?.PrioritizeWindow(topWin);
 
-            if (Math.Abs(px - _lastEdgePoint.X) >= 4 || Math.Abs(py - _lastEdgePoint.Y) >= 4 || _cachedEdgeCandidates is null)
-            {
-                _lastEdgePoint = (px, py);
-                var clip = topWin >= 0 ? _snapIndex.GetWindowRect(topWin) : _snapIndex.CanvasBounds;
-                _cachedEdgeCandidates = EdgeRectDetector.DetectAroundPoint(_snapshot.Composite, px, py, clip);
-            }
-            edgeCandidates = _cachedEdgeCandidates;
-        }
+            // Prefer deterministic UIA / Win32 control hierarchies whenever available; only invoke pixel-edge
+            // detection as a fallback for windows without structured children (images, games, custom canvases, desktop).
+            var useEdgeFallback = topWin < 0 ||
+                ((_uiaProvider is null || _snapIndex.HasUiaCandidates(topWin)) && !_snapIndex.HasStructuredChildren(topWin));
 
-        var prevRect = _hoverCandidates.Count > 0 && _hoverLevel < _hoverCandidates.Count
-            ? _hoverCandidates[_hoverLevel].Rect
-            : default;
-
-        _hoverCandidates = _snapIndex.Query(px, py, edgeCandidates);
-        Rect? targetHover;
-        if (_hoverCandidates.Count == 0)
-        {
-            _hoverLevel = 0;
-            targetHover = null;
-        }
-        else
-        {
-            if (preserveLevel && !prevRect.IsEmpty)
+            if (useEdgeFallback)
             {
-                var match = -1;
-                for (var i = 0; i < _hoverCandidates.Count; i++)
+                if (topWin != _lastEdgeWindowIndex ||
+                    Math.Abs(px - _lastEdgePoint.X) >= 6 ||
+                    Math.Abs(py - _lastEdgePoint.Y) >= 6 ||
+                    _cachedEdgeCandidates is null)
                 {
-                    if (SnapIndex.AreNearlyEqual(_hoverCandidates[i].Rect, prevRect)) { match = i; break; }
+                    _lastEdgePoint = (px, py);
+                    _lastEdgeWindowIndex = topWin;
+                    var clip = topWin >= 0 ? _snapIndex.GetWindowRect(topWin) : _snapIndex.CanvasBounds;
+                    _cachedEdgeCandidates = EdgeRectDetector.DetectAroundPoint(_snapshot.Composite, px, py, clip, dpiScale);
                 }
-                _hoverLevel = match >= 0 ? match : Math.Clamp(_hoverLevel, 0, _hoverCandidates.Count - 1);
+                edgeCandidates = _cachedEdgeCandidates;
             }
-            else
-            {
-                _hoverLevel = 0;
-            }
-            targetHover = _hoverCandidates[_hoverLevel].Rect.ToRect();
         }
 
-        SetHoverTarget(targetHover);
+        var candidates = _snapIndex.Query(px, py, edgeCandidates);
+        var changed = _hoverStabilizer.Update(px, py, candidates, dpiScale, NowMs(), preserveCurrentIfPresent: preserveLevel);
+        SyncHoverFromStabilizer(changed);
+    }
+
+    private void OnHoverDwellTick(object? sender, EventArgs e)
+    {
+        if (_closing || _phase != Phase.Hover || !_hoverStabilizer.HasPending)
+        {
+            _hoverDwellTimer.Stop();
+            return;
+        }
+
+        if (_hoverStabilizer.Tick(NowMs()))
+        {
+            SyncHoverFromStabilizer(changed: true);
+        }
+    }
+
+    private void SyncHoverFromStabilizer(bool changed)
+    {
+        if (_hoverStabilizer.HasPending && !_hoverDwellTimer.IsEnabled)
+        {
+            _hoverDwellTimer.Start();
+        }
+        else if (!_hoverStabilizer.HasPending && _hoverDwellTimer.IsEnabled)
+        {
+            _hoverDwellTimer.Stop();
+        }
+
+        _hoverCandidates = _hoverStabilizer.CommittedCandidates;
+        _hoverLevel = _hoverStabilizer.CommittedLevel;
+
+        if (changed)
+        {
+            SetHoverTarget(_hoverStabilizer.CommittedRect?.ToRect());
+        }
+        else if (_hoverRect is not null)
+        {
+            // Keep hierarchy count indicator ("2/4") fresh if the background stack updated without changing the box.
+            UpdateSizeLabel();
+        }
     }
 
     private void SetHoverTarget(Rect? target)
@@ -695,31 +741,12 @@ public partial class CaptureWindow : Window
 
         if (IsRectClose(cur, target.Value))
         {
-            _expansionHoldUntilTick = 0;
             _displayedHoverRect = target;
             StopHoverAnimation();
             Adorner.Hover = _displayedHoverRect;
             Adorner.InvalidateVisual();
             UpdateSizeLabel();
             return;
-        }
-
-        // If the cursor is moving from a small element (e.g. a text line or button) across a blank gap where the
-        // fallback candidate is suddenly huge (e.g. full window/screen), hold the small box for 150ms before expanding
-        // so moving between lines/controls never flashes to full-screen.
-        var curArea = Math.Max(1.0, cur.Width * cur.Height);
-        var targetArea = target.Value.Width * target.Value.Height;
-        var canvasArea = Math.Max(1.0, Backdrop.Width * Backdrop.Height);
-        if (!_manualLevelOverride && targetArea > curArea * 6.0 && curArea < canvasArea * 0.25)
-        {
-            if (_expansionHoldUntilTick == 0)
-            {
-                _expansionHoldUntilTick = Stopwatch.GetTimestamp() + (long)(0.15 * Stopwatch.Frequency);
-            }
-        }
-        else
-        {
-            _expansionHoldUntilTick = 0;
         }
 
         UpdateSizeLabel();
@@ -747,17 +774,11 @@ public partial class CaptureWindow : Window
         }
 
         var now = Stopwatch.GetTimestamp();
-        if (_expansionHoldUntilTick > 0 && now < _expansionHoldUntilTick)
-        {
-            _lastAnimTick = now;
-            return;
-        }
-        _expansionHoldUntilTick = 0;
         var dt = Math.Clamp((double)(now - _lastAnimTick) / Stopwatch.Frequency, 0.001, 0.05);
         _lastAnimTick = now;
 
-        // Frame-rate-independent exponential smoothing (~28/s decay rate -> smooth 60/120/144/240Hz glide).
-        var factor = 1.0 - Math.Exp(-dt * 28.0);
+        // Frame-rate-independent exponential smoothing (~22/s decay rate -> calm, fluid glide).
+        var factor = 1.0 - Math.Exp(-dt * 22.0);
         var l = cur.Left + (target.Left - cur.Left) * factor;
         var t = cur.Top + (target.Top - cur.Top) * factor;
         var r = cur.Right + (target.Right - cur.Right) * factor;
@@ -795,10 +816,8 @@ public partial class CaptureWindow : Window
 
         if (_phase == Phase.Hover)
         {
-            _hoverLevel = Math.Clamp(_hoverLevel + delta, 0, _hoverCandidates.Count - 1);
-            _manualLevelOverride = true;
-            _manualLevelAnchor = _lastMouse;
-            SetHoverTarget(_hoverCandidates[_hoverLevel].Rect.ToRect());
+            if (!_hoverStabilizer.StepLevel(delta, _lastMouse.X, _lastMouse.Y)) return false;
+            SyncHoverFromStabilizer(changed: true);
             return true;
         }
 

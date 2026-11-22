@@ -9,12 +9,29 @@ namespace AiPhoto.Core.Snapping;
 public sealed class SnapIndex
 {
     public const int MinCandidateSize = 14;
-    public const int MinChildWidth = 36;
-    public const int MinTextWidth = 60;
+    /// <summary>Minimum logical width (at 100% DPI) for child controls, cards, panels, and text blocks.</summary>
+    public const int MinChildWidth = 120;
+    /// <summary>Minimum logical height (at 100% DPI) for child controls, cards, panels, and text blocks.</summary>
+    public const int MinChildHeight = 60;
+    /// <summary>Minimum logical area (at 100% DPI) for child candidates.</summary>
+    public const int MinChildArea = MinChildWidth * MinChildHeight;
+    /// <summary>Preferred logical width (at 100% DPI) for the default hover level (stability-first).</summary>
+    public const int DefaultPreferredWidth = 240;
+    /// <summary>Preferred logical height (at 100% DPI) for the default hover level (stability-first).</summary>
+    public const int DefaultPreferredHeight = 140;
+    /// <summary>Preferred logical area (at 100% DPI) for the default hover level (stability-first).</summary>
+    public const int DefaultPreferredArea = 48_000;
+    public const int MinTextWidth = 120;
+    public const int MinTextHeight = 60;
     public const int DedupeTolerancePixels = 3;
+    /// <summary>Logical edge tolerance (at 100% DPI) for merging visually equivalent wrapper containers.</summary>
+    public const int WrapperMergeToleranceLogicalPx = 12;
+    /// <summary>Minimum area ratio for collapsing a thin padding wrapper into its enclosed container.</summary>
+    public const double WrapperMergeAreaRatio = 0.85;
 
     private readonly object _gate = new();
     private readonly List<SnapCandidate> _monitors = [];
+    private readonly List<(PixelRect Rect, double DpiScale)> _monitorScales = [];
     private readonly List<SnapCandidate> _windows = [];
     private readonly Dictionary<int, List<SnapCandidate>> _childHwndsByWindow = [];
     private readonly Dictionary<int, List<SnapCandidate>> _uiaByWindow = [];
@@ -30,15 +47,35 @@ public sealed class SnapIndex
     /// <summary>Incremented whenever asynchronous UI Automation candidates are added.</summary>
     public int Version => Volatile.Read(ref _version);
 
-    public void AddMonitor(PixelRect rect, string? label = null)
+    public void AddMonitor(PixelRect rect, string? label = null, double dpiScale = 1.0)
     {
         var clipped = rect.Intersect(CanvasBounds);
         if (clipped.Width < MinCandidateSize || clipped.Height < MinCandidateSize) return;
+        var scale = Math.Clamp(dpiScale, 1.0, 4.0);
         lock (_gate)
         {
             _monitors.Add(new SnapCandidate(clipped, SnapKind.Monitor, SnapSource.Monitor, Depth: 0, WindowIndex: -1, Label: label ?? "全屏"));
+            _monitorScales.Add((clipped, scale));
         }
     }
+
+    /// <summary>Returns the DPI scale factor of the monitor containing <c>(x, y)</c>, or <c>1.0</c>.</summary>
+    public double GetDpiScaleAt(int x, int y)
+    {
+        lock (_gate) return GetDpiScaleAtUnlocked(x, y);
+    }
+
+    private double GetDpiScaleAtUnlocked(int x, int y)
+    {
+        for (var i = 0; i < _monitorScales.Count; i++)
+        {
+            if (_monitorScales[i].Rect.Contains(x, y)) return _monitorScales[i].DpiScale;
+        }
+        return _monitorScales.Count > 0 ? _monitorScales[0].DpiScale : 1.0;
+    }
+
+    private double GetDpiScaleForRectUnlocked(PixelRect r)
+        => GetDpiScaleAtUnlocked(r.X + r.Width / 2, r.Y + r.Height / 2);
 
     /// <summary>
     /// Registers a top-level window in front-to-back Z-order (first added = topmost) along with its synchronous Win32 child HWNDs.
@@ -59,7 +96,7 @@ public sealed class SnapIndex
                 foreach (var child in childHwnds)
                 {
                     var cr = child.Rect.Intersect(clipped);
-                    if (!IsValidChildCandidate(cr, child.Kind) || AreNearlyEqual(cr, clipped)) continue;
+                    if (!IsValidChildCandidate(cr, child.Kind, GetDpiScaleForRectUnlocked(cr)) || AreNearlyEqual(cr, clipped)) continue;
                     list.Add(child with { Rect = cr, WindowIndex = index });
                 }
                 if (list.Count > 0) _childHwndsByWindow[index] = list;
@@ -81,7 +118,7 @@ public sealed class SnapIndex
             foreach (var c in candidates)
             {
                 var cr = c.Rect.Intersect(winRect);
-                if (!IsValidChildCandidate(cr, c.Kind) || AreNearlyEqual(cr, winRect)) continue;
+                if (!IsValidChildCandidate(cr, c.Kind, GetDpiScaleForRectUnlocked(cr)) || AreNearlyEqual(cr, winRect)) continue;
                 list.Add(c with { Rect = cr, WindowIndex = windowIndex, Source = SnapSource.UiAutomation });
             }
             _uiaByWindow[windowIndex] = list;
@@ -92,6 +129,16 @@ public sealed class SnapIndex
     public bool HasUiaCandidates(int windowIndex)
     {
         lock (_gate) return _uiaByWindow.ContainsKey(windowIndex);
+    }
+
+    /// <summary>True when UIA or Win32 child enumeration produced at least one valid child region for <paramref name="windowIndex"/>.</summary>
+    public bool HasStructuredChildren(int windowIndex)
+    {
+        lock (_gate)
+        {
+            return (_uiaByWindow.TryGetValue(windowIndex, out var uia) && uia.Count > 0) ||
+                   (_childHwndsByWindow.TryGetValue(windowIndex, out var hwnds) && hwnds.Count > 0);
+        }
     }
 
     /// <summary>Returns the frontmost top-level window index containing <c>(x, y)</c>, or -1 if none.</summary>
@@ -162,7 +209,7 @@ public sealed class SnapIndex
                     foreach (var extra in extraCandidates)
                     {
                         var cr = extra.Rect.Intersect(win.Rect);
-                        if (IsValidChildCandidate(cr, extra.Kind) &&
+                        if (IsValidChildCandidate(cr, extra.Kind, GetDpiScaleForRectUnlocked(cr)) &&
                             ContainsOrNearExtraCandidate(cr, extra.Kind, x, y) && !AreNearlyEqual(cr, win.Rect))
                         {
                             raw.Add(extra with { Rect = cr, WindowIndex = topWin });
@@ -184,7 +231,7 @@ public sealed class SnapIndex
                 foreach (var extra in extraCandidates)
                 {
                     var cr = extra.Rect.Intersect(CanvasBounds);
-                    if (IsValidChildCandidate(cr, extra.Kind) && ContainsOrNearExtraCandidate(cr, extra.Kind, x, y))
+                    if (IsValidChildCandidate(cr, extra.Kind, GetDpiScaleForRectUnlocked(cr)) && ContainsOrNearExtraCandidate(cr, extra.Kind, x, y))
                     {
                         raw.Add(extra with { Rect = cr });
                     }
@@ -199,17 +246,20 @@ public sealed class SnapIndex
 
         if (raw.Count <= 1) return raw;
 
+        var scale = GetDpiScaleAt(x, y);
+
         // Sort from smallest (most specific child) to largest (window -> monitor).
         raw.Sort(CompareHierarchy);
 
-        // Deduplicate candidates with nearly identical bounds so wheel/Tab always visibly changes the selection.
+        // Deduplicate candidates with nearly identical bounds or thin padding wrappers so wheel/Tab
+        // and hover movement never flicker between visually equivalent nested layers.
         var result = new List<SnapCandidate>(raw.Count);
         foreach (var candidate in raw)
         {
             var merged = false;
             for (var i = 0; i < result.Count; i++)
             {
-                if (AreNearlyEqual(result[i].Rect, candidate.Rect))
+                if (ShouldMergeCandidates(result[i], candidate, scale))
                 {
                     result[i] = PickPreferred(result[i], candidate);
                     merged = true;
@@ -219,6 +269,70 @@ public sealed class SnapIndex
             if (!merged) result.Add(candidate);
         }
         return result;
+    }
+
+    /// <summary>
+    /// Selects the default hover level from a smallest-to-largest candidate stack using a stability-first heuristic:
+    /// prefers substantial panels/regions (&gt;= ~240×140 logical px, area &gt;= 48,000) over deeply nested smaller boxes,
+    /// while leaving finer levels reachable via mouse wheel down / Shift+Tab.
+    /// </summary>
+    public static int ChooseDefaultLevel(IReadOnlyList<SnapCandidate> candidates, double dpiScale = 1.0)
+    {
+        if (candidates.Count <= 1) return 0;
+
+        var scale = Math.Clamp(dpiScale, 1.0, 4.0);
+        var prefW = (int)Math.Round(DefaultPreferredWidth * scale);
+        var prefH = (int)Math.Round(DefaultPreferredHeight * scale);
+        var prefArea = (long)Math.Round(DefaultPreferredArea * scale * scale);
+
+        var firstWindowIndex = -1;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
+            if (c.Kind == SnapKind.Monitor) continue;
+            if (c.Kind == SnapKind.Window && firstWindowIndex < 0) firstWindowIndex = i;
+
+            if (c.Rect.Width >= prefW && c.Rect.Height >= prefH && c.Area >= prefArea)
+            {
+                return i;
+            }
+        }
+
+        if (firstWindowIndex >= 0) return firstWindowIndex;
+        return 0;
+    }
+
+    private static bool ShouldMergeCandidates(SnapCandidate a, SnapCandidate b, double scale)
+    {
+        var edgeTol = Math.Max(DedupeTolerancePixels, (int)Math.Round(WrapperMergeToleranceLogicalPx * scale));
+        if (AreNearlyEqual(a.Rect, b.Rect, edgeTol)) return true;
+
+        // Keep top-level Window and Monitor distinct (e.g., maximized window vs full screen with taskbar)
+        // unless their edges are already within edgeTol above.
+        if (a.Kind == SnapKind.Monitor || b.Kind == SnapKind.Monitor) return false;
+
+        return IsThinWrapperPair(a.Rect, b.Rect);
+    }
+
+    public static bool AreVisuallyEquivalent(PixelRect a, PixelRect b, double dpiScale = 1.0)
+    {
+        var scale = Math.Clamp(dpiScale, 1.0, 4.0);
+        var edgeTol = Math.Max(DedupeTolerancePixels, (int)Math.Round(WrapperMergeToleranceLogicalPx * scale));
+        return AreNearlyEqual(a, b, edgeTol) || IsThinWrapperPair(a, b);
+    }
+
+    private static bool IsThinWrapperPair(PixelRect a, PixelRect b)
+    {
+        var inter = a.Intersect(b);
+        if (inter.IsEmpty) return false;
+        var areaA = (long)a.Width * a.Height;
+        var areaB = (long)b.Width * b.Height;
+        var minArea = Math.Min(areaA, areaB);
+        var maxArea = Math.Max(areaA, areaB);
+        if (maxArea <= 0 || minArea <= 0) return false;
+        var interArea = (long)inter.Width * inter.Height;
+        return (double)interArea / minArea >= WrapperMergeAreaRatio &&
+               (double)minArea / maxArea >= WrapperMergeAreaRatio;
     }
 
     private static int CompareHierarchy(SnapCandidate a, SnapCandidate b)
@@ -248,6 +362,8 @@ public sealed class SnapIndex
         if (b.Kind is SnapKind.Window or SnapKind.Monitor && a.Kind is not (SnapKind.Window or SnapKind.Monitor)) return b;
 
         if (a.Source != b.Source) return a.Source > b.Source ? a : b;
+        // Prefer the slightly outer wrapper container so moving onto border padding doesn't drop out of the region.
+        if (a.Area != b.Area) return a.Area > b.Area ? a : b;
         if (a.Kind != b.Kind) return a.Kind < b.Kind ? a : b;
         if (a.Depth != b.Depth) return a.Depth > b.Depth ? a : b;
         if (!string.IsNullOrWhiteSpace(b.Label) && string.IsNullOrWhiteSpace(a.Label)) return b;
@@ -261,15 +377,21 @@ public sealed class SnapIndex
         return kind == SnapKind.TextBlock && new PixelRect(r.X - 6, r.Y - 18, r.Width + 12, r.Height + 36).Contains(x, y);
     }
 
-    public static bool IsValidChildCandidate(PixelRect r, SnapKind kind)
+    public static bool IsValidChildCandidate(PixelRect r, SnapKind kind, double dpiScale = 1.0)
     {
-        if (r.Width < MinChildWidth || r.Height < MinCandidateSize) return false;
-        if ((long)r.Width * r.Height < 700) return false;
-        // Reject single-character or 2-3 character text fragments and vertical 2-character strips ("上下两个字").
+        var scale = Math.Clamp(dpiScale, 1.0, 4.0);
+        var minWidth = (int)Math.Round(MinChildWidth * scale);
+        var minHeight = (int)Math.Round(MinChildHeight * scale);
+        var minArea = (long)Math.Round(MinChildArea * scale * scale);
+
+        if (r.Width < minWidth || r.Height < minHeight) return false;
+        if ((long)r.Width * r.Height < minArea) return false;
+
         if (kind == SnapKind.TextBlock)
         {
-            if (r.Width < MinTextWidth) return false;
-            if (r.Width < 90 && r.Height > r.Width) return false;
+            var minTextW = (int)Math.Round(MinTextWidth * scale);
+            var minTextH = (int)Math.Round(MinTextHeight * scale);
+            if (r.Width < minTextW || r.Height < minTextH) return false;
         }
         return true;
     }
