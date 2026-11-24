@@ -38,7 +38,7 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
             $v = $env:GITHUB_REF_NAME.TrimStart('v')
           } else {
-            $v = "0.1.6-ci.$env:GITHUB_RUN_NUMBER"
+            $v = "0.1.7-ci.$env:GITHUB_RUN_NUMBER"
           }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $v"

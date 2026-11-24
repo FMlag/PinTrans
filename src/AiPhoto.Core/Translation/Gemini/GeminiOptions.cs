@@ -17,6 +17,8 @@ public enum MediaResolution
     Low,
     Medium,
     High,
+    /// <summary>Automatically picks Medium for compact/normal screenshots (faster TTFT) and High for large/dense ones.</summary>
+    Auto,
 }
 
 public sealed record GeminiOptions
@@ -36,7 +38,7 @@ public sealed record GeminiOptions
     public ThinkingLevel Thinking { get; init; } = ThinkingLevel.Minimal;
 
     /// <summary>Higher resolution reads small text better at the cost of more input tokens.</summary>
-    public MediaResolution MediaResolution { get; init; } = MediaResolution.High;
+    public MediaResolution MediaResolution { get; init; } = MediaResolution.Auto;
 
     /// <summary>Optional sampling temperature. <c>null</c> keeps the model default (recommended for Gemini 3+).</summary>
     public double? Temperature { get; init; }

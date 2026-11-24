@@ -287,7 +287,8 @@ public sealed class GeminiImageTranslator : IImageTranslator
         }
         if (includeMedia && options.MediaResolution != MediaResolution.ModelDefault)
         {
-            generationConfig["mediaResolution"] = "MEDIA_RESOLUTION_" + options.MediaResolution.ToString().ToUpperInvariant();
+            var effectiveMedia = ResolveMediaResolution(options.MediaResolution, request.ImageWidth, request.ImageHeight);
+            generationConfig["mediaResolution"] = "MEDIA_RESOLUTION_" + effectiveMedia.ToString().ToUpperInvariant();
         }
 
         return new JsonObject
@@ -317,25 +318,36 @@ public sealed class GeminiImageTranslator : IImageTranslator
         };
     }
 
+    public static MediaResolution ResolveMediaResolution(MediaResolution configured, int imageWidth, int imageHeight)
+    {
+        if (configured != MediaResolution.Auto) return configured;
+        var maxSide = Math.Max(imageWidth, imageHeight);
+        var pixels = (long)imageWidth * imageHeight;
+        // Normal/compact screenshots stay razor-sharp at Medium while cutting vision prefill tokens significantly;
+        // large or dense full-screen captures automatically upgrade to High.
+        return maxSide <= 1024 && pixels <= 600_000 ? MediaResolution.Medium : MediaResolution.High;
+    }
+
     private static JsonObject BuildResponseSchema(bool includeSource)
     {
+        // Short keys ("b", "s", "t") cut JSON structural output tokens by ~15% per block.
         var props = new JsonObject
         {
-            ["box_2d"] = new JsonObject { ["type"] = "ARRAY", ["items"] = new JsonObject { ["type"] = "INTEGER" } },
+            ["b"] = new JsonObject { ["type"] = "ARRAY", ["items"] = new JsonObject { ["type"] = "INTEGER" } },
         };
-        var required = new JsonArray("box_2d");
-        var ordering = new JsonArray("box_2d");
+        var required = new JsonArray("b");
+        var ordering = new JsonArray("b");
 
         if (includeSource)
         {
-            props["source"] = new JsonObject { ["type"] = "STRING" };
-            required.Add("source");
-            ordering.Add("source");
+            props["s"] = new JsonObject { ["type"] = "STRING" };
+            required.Add("s");
+            ordering.Add("s");
         }
 
-        props["translation"] = new JsonObject { ["type"] = "STRING" };
-        required.Add("translation");
-        ordering.Add("translation");
+        props["t"] = new JsonObject { ["type"] = "STRING" };
+        required.Add("t");
+        ordering.Add("t");
 
         return new JsonObject
         {
@@ -480,12 +492,12 @@ public sealed class GeminiImageTranslator : IImageTranslator
         {
             var node = JsonNode.Parse(elementJson);
             if (node is not JsonObject obj) return null;
-            var source = obj["source"]?.GetValue<string>() ?? "";
-            var translation = obj["translation"]?.GetValue<string>() ?? "";
+            var source = (obj["s"] ?? obj["source"])?.GetValue<string>() ?? "";
+            var translation = (obj["t"] ?? obj["translation"])?.GetValue<string>() ?? "";
             if (string.IsNullOrWhiteSpace(translation) && string.IsNullOrWhiteSpace(source)) return null;
 
             List<int>? box = null;
-            if (obj["box_2d"] is JsonArray arr)
+            if ((obj["b"] ?? obj["box_2d"]) is JsonArray arr)
             {
                 box = [];
                 foreach (var v in arr)

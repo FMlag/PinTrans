@@ -13,11 +13,11 @@ public static class TranslationPrompts
             : $"- Include blocks already written in {targetLanguage}; keep their text as-is.";
 
         var schemaLine = includeSource
-            ? """Output: a JSON array; each element is {"box_2d": [ymin, xmin, ymax, xmax], "source": "...", "translation": "..."}."""
-            : """Output: a JSON array; each element is {"box_2d": [ymin, xmin, ymax, xmax], "translation": "..."}.""";
+            ? """Output: a JSON array; each element is {"b": [ymin, xmin, ymax, xmax], "s": "...", "t": "..."}."""
+            : """Output: a JSON array; each element is {"b": [ymin, xmin, ymax, xmax], "t": "..."}.""";
 
         var sourceRule = includeSource
-            ? "\n- source: the original text exactly as shown, using \\n for its line breaks."
+            ? "\n- s: the original text exactly as shown, using \\n for its line breaks."
             : "";
 
         var prompt = $$"""
@@ -28,12 +28,12 @@ public static class TranslationPrompts
             {{schemaLine}}
 
             Rules:
-            - box_2d is normalised to 0-1000 relative to the image height (y) and width (x) and must tightly
+            - b (box_2d) is normalised to 0-1000 relative to the image height (y) and width (x) and must tightly
               enclose the original glyphs of the block (not the surrounding button, bubble or panel).
             - A block is one visually coherent unit: a paragraph, a single UI label or button, a menu item,
               a table cell, a speech bubble, a caption. Lines of the same paragraph form ONE block.
               Never merge text from visually separate areas into one block.{{sourceRule}}
-            - translation: fluent, natural {{targetLanguage}} that preserves meaning and tone. Use the context of the
+            - t: fluent, natural {{targetLanguage}} that preserves meaning and tone. Use the context of the
               whole image (application UI, game, manga, document, code, chat...) to choose correct terminology.
               Keep numbers, product names, code, file paths, URLs and keyboard shortcuts unchanged.
               Keep the translation roughly as long as the source so it fits in the same area.

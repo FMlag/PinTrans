@@ -115,7 +115,7 @@ public sealed class TranslationSettings
     public string Provider { get; set; } = "Gemini";
 
     /// <summary>Default translation mode triggered by F2 / Ctrl+T.</summary>
-    public TranslationMode DefaultMode { get; set; } = TranslationMode.OcrText;
+    public TranslationMode DefaultMode { get; set; } = TranslationMode.MultimodalImage;
 
     /// <summary>Maximum concurrent API requests for long-image chunks and large OCR text batches (1–6).</summary>
     public int MaxConcurrency { get; set; } = 3;
@@ -141,13 +141,13 @@ public sealed class TranslationSettings
     public string BaseUrl { get; set; } = GeminiOptions.DefaultBaseUrl;
     public string TargetLanguage { get; set; } = "简体中文";
     public ThinkingLevel Thinking { get; set; } = ThinkingLevel.Minimal;
-    public MediaResolution MediaResolution { get; set; } = MediaResolution.High;
+    public MediaResolution MediaResolution { get; set; } = MediaResolution.Auto;
     public double? Temperature { get; set; }
     public bool SkipTextInTargetLanguage { get; set; } = true;
     public string CustomInstructions { get; set; } = "";
 
     /// <summary>Images are down-scaled so their longest edge is at most this many pixels before upload.</summary>
-    public int MaxImageEdge { get; set; } = 2048;
+    public int MaxImageEdge { get; set; } = 1536;
 
     public string OverlayFontFamily { get; set; } = "Microsoft YaHei UI";
 

@@ -42,16 +42,16 @@ public class GeminiImageTranslatorTests
         Assert.Equal("ARRAY", schema["type"]!.GetValue<string>());
         Assert.Equal("OBJECT", schema["items"]!["type"]!.GetValue<string>());
         var props = schema["items"]!["properties"]!.AsObject();
-        Assert.True(props.ContainsKey("box_2d"));
-        Assert.False(props.ContainsKey("source")); // omitted by default to cut output tokens in half
-        Assert.True(props.ContainsKey("translation"));
-        Assert.Equal("INTEGER", props["box_2d"]!["items"]!["type"]!.GetValue<string>());
+        Assert.True(props.ContainsKey("b"));
+        Assert.False(props.ContainsKey("s")); // omitted by default to cut output tokens in half
+        Assert.True(props.ContainsKey("t"));
+        Assert.Equal("INTEGER", props["b"]!["items"]!["type"]!.GetValue<string>());
         Assert.Equal(0.3, config["temperature"]!.GetValue<double>());
         Assert.Equal("MEDIA_RESOLUTION_HIGH", config["mediaResolution"]!.GetValue<string>());
 
-        // When IncludeSource is enabled, "source" is included in the schema.
+        // When IncludeSource is enabled, "s" is included in the schema.
         var withSourceProps = GeminiImageTranslator.BuildRequestBody(Request(), Options() with { IncludeSource = true })["generationConfig"]!["responseSchema"]!["items"]!["properties"]!.AsObject();
-        Assert.True(withSourceProps.ContainsKey("source"));
+        Assert.True(withSourceProps.ContainsKey("s"));
 
         // The body must serialise to valid JSON.
         Assert.NotNull(JsonNode.Parse(body.ToJsonString()));
@@ -104,12 +104,20 @@ public class GeminiImageTranslatorTests
     }
 
     [Fact]
-    public void MediaResolution_ModelDefault_IsOmitted()
+    public void MediaResolution_ModelDefault_IsOmitted_AndAutoAdaptsByImageSize()
     {
         var config = GeminiImageTranslator.BuildRequestBody(Request(), Options(media: MediaResolution.ModelDefault))["generationConfig"]!.AsObject();
         Assert.False(config.ContainsKey("mediaResolution"));
         var low = GeminiImageTranslator.BuildRequestBody(Request(), Options(media: MediaResolution.Low))["generationConfig"]!;
         Assert.Equal("MEDIA_RESOLUTION_LOW", low["mediaResolution"]!.GetValue<string>());
+
+        // Compact screenshot (800x400) => Auto picks Medium for faster TTFT.
+        var compactAuto = GeminiImageTranslator.BuildRequestBody(Request(800, 400), Options(media: MediaResolution.Auto))["generationConfig"]!;
+        Assert.Equal("MEDIA_RESOLUTION_MEDIUM", compactAuto["mediaResolution"]!.GetValue<string>());
+
+        // Large screenshot (1536x900) => Auto picks High to keep tiny glyphs legible.
+        var largeAuto = GeminiImageTranslator.BuildRequestBody(Request(1536, 900), Options(media: MediaResolution.Auto))["generationConfig"]!;
+        Assert.Equal("MEDIA_RESOLUTION_HIGH", largeAuto["mediaResolution"]!.GetValue<string>());
     }
 
     [Fact]
@@ -228,6 +236,12 @@ public class GeminiImageTranslatorTests
         Assert.Equal("Hello", b.Source);
         Assert.Equal("你好", b.Translation);
         Assert.Equal(PixelRect.FromLTRB(200, 50, 400, 150), b.Bounds);
+
+        // Also supports compact {"b", "t"} and {"b", "s", "t"} format.
+        var compact = GeminiImageTranslator.ParseBlock("""{"b":[100,200,300,400],"t":"你好"}""", 1000, 500)!;
+        Assert.Equal("", compact.Source);
+        Assert.Equal("你好", compact.Translation);
+        Assert.Equal(PixelRect.FromLTRB(200, 50, 400, 150), compact.Bounds);
     }
 
     [Fact]

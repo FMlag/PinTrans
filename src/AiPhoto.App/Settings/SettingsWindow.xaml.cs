@@ -69,8 +69,8 @@ public partial class SettingsWindow : Window
 
         DefaultTranslationModeBox.ItemsSource = new Dictionary<TranslationMode, string>
         {
-            [TranslationMode.OcrText] = "OCR 极速翻译（本地识别 + 纯文本模型，推荐，快 3–5 倍）",
-            [TranslationMode.MultimodalImage] = "图片多模态翻译（Gemini 识图直译，适合漫画/艺术字/小语种）",
+            [TranslationMode.MultimodalImage] = "图片多模态翻译（Gemini 识图直译，推荐，兼顾速度与排版/漫画/小语种）",
+            [TranslationMode.OcrText] = "OCR 文本翻译（本地识别 + 纯文本模型，适合接国内快模型或省 token）",
         };
         TextBackendBox.ItemsSource = new Dictionary<TextTranslationBackend, string>
         {
@@ -90,9 +90,10 @@ public partial class SettingsWindow : Window
         };
         MediaResolutionBox.ItemsSource = new Dictionary<MediaResolution, string>
         {
-            [MediaResolution.High] = "高（小字识别更好，推荐）",
-            [MediaResolution.Medium] = "中",
-            [MediaResolution.Low] = "低（最省 token）",
+            [MediaResolution.Auto] = "自适应（推荐：常规截图用中清晰度提速，大图自动高清晰度）",
+            [MediaResolution.High] = "高（小字识别更好，耗时略高）",
+            [MediaResolution.Medium] = "中（较快）",
+            [MediaResolution.Low] = "低（最快最省 token）",
             [MediaResolution.ModelDefault] = "模型默认",
         };
         ProxyModeBox.ItemsSource = new Dictionary<ProxyMode, string>
