@@ -34,6 +34,22 @@ public sealed class GeneralSettings
 
     /// <summary>Custom root directory for storing downloaded offline OCR models. Empty = "%AppData%\PinTrans\models".</summary>
     public string OcrModelDirectory { get; set; } = "";
+
+    /// <summary>Base URL for OXR document parsing API (Markdown / LaTeX formulas / tables).</summary>
+    public string OxrBaseUrl { get; set; } = OxrOptions.DefaultChinaBaseUrl;
+
+    /// <summary>Optional API key for paid SoMark / self-hosted OXR; leave empty to use the free OXR API.</summary>
+    [JsonIgnore] public string OxrApiKey { get; set; } = "";
+    public string? OxrApiKeyEncrypted { get; set; }
+
+    public OxrTableFormat OxrTableFormat { get; set; } = OxrTableFormat.Markdown;
+
+    public OxrOptions ToOxrOptions() => new()
+    {
+        BaseUrl = string.IsNullOrWhiteSpace(OxrBaseUrl) ? OxrOptions.DefaultChinaBaseUrl : OxrBaseUrl.Trim(),
+        ApiKey = OxrApiKey,
+        TableFormat = OxrTableFormat,
+    };
 }
 
 public sealed class HotkeySettings

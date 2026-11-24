@@ -1,5 +1,6 @@
 using System.Windows.Media.Imaging;
 using AiPhoto.Core.Imaging;
+using AiPhoto.Core.Ocr;
 using AiPhoto.Core.Settings;
 using AiPhoto.Core.Translation;
 
@@ -22,6 +23,7 @@ public enum PinMode
     None,
     Translate,
     Ocr,
+    Oxr,
 }
 
 /// <summary>Services that windows need from the application (implemented by <see cref="AppHost"/>).</summary>
@@ -30,6 +32,8 @@ public interface IAppHost
     AppSettings Settings { get; }
 
     IImageTranslator Translator { get; }
+
+    OxrOcrClient OxrClient { get; }
 
     /// <summary>Shows an image pinned on screen at <paramref name="screenRect"/> (physical pixels), optionally translating or running offline OCR.</summary>
     void ShowPin(Bgra32Image image, PixelRect screenRect, PinMode mode = PinMode.None);

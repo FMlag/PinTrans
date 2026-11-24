@@ -16,6 +16,7 @@ using AiPhoto.App.Viewer;
 using AiPhoto.Core.Hotkeys;
 using AiPhoto.Core.Imaging;
 using AiPhoto.Core.Net;
+using AiPhoto.Core.Ocr;
 using AiPhoto.Core.Settings;
 using AiPhoto.Core.Snapping;
 using AiPhoto.Core.Translation;
@@ -37,6 +38,7 @@ public sealed class AppHost : IAppHost, IDisposable
     private TaskbarIcon? _tray;
     private HttpClient? _http;
     private GeminiImageTranslator? _translator;
+    private OxrOcrClient? _oxrClient;
     private SettingsWindow? _settingsWindow;
     private bool _capturing;
     private bool _hotkeysSuspended;
@@ -50,6 +52,8 @@ public sealed class AppHost : IAppHost, IDisposable
     public AppSettings Settings => _store.Current;
 
     public IImageTranslator Translator => _translator ?? throw new InvalidOperationException("Not started.");
+
+    public OxrOcrClient OxrClient => _oxrClient ?? throw new InvalidOperationException("Not started.");
 
     public void Start(bool background)
     {
@@ -269,6 +273,7 @@ public sealed class AppHost : IAppHost, IDisposable
             _http = ProxyHttpClientFactory.Create(new ProxySettings { Mode = ProxyMode.System });
         }
         _translator = new GeminiImageTranslator(_http, () => Settings.Translation.ToGeminiOptions());
+        _oxrClient = new OxrOcrClient(_http, () => Settings.General.ToOxrOptions());
         // Requests already in flight keep using the old client; dispose it a bit later.
         if (old is not null) _ = Task.Delay(TimeSpan.FromMinutes(3)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
     }

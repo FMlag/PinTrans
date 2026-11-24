@@ -26,6 +26,12 @@ public partial class SettingsWindow : Window
         "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest",
     ];
 
+    private static readonly string[] SuggestedOxrBaseUrls =
+    [
+        OxrOptions.DefaultChinaBaseUrl,
+        OxrOptions.DefaultGlobalBaseUrl,
+    ];
+
     private static readonly string[] Languages =
     [
         "简体中文", "繁體中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español", "Русский", "Português", "Italiano", "Tiếng Việt", "ไทย",
@@ -83,6 +89,12 @@ public partial class SettingsWindow : Window
             [OcrModelVariant.PpOcrV5Server] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV5Server).DisplayName,
             [OcrModelVariant.PpOcrV4Server] = PaddleOcrModelManager.GetSpec(OcrModelVariant.PpOcrV4Server).DisplayName,
         };
+        OxrBaseUrlBox.ItemsSource = SuggestedOxrBaseUrls;
+        OxrTableFormatBox.ItemsSource = new Dictionary<OxrTableFormat, string>
+        {
+            [OxrTableFormat.Markdown] = "Markdown 表格（推荐，适合笔记/聊天粘贴）",
+            [OxrTableFormat.Html] = "HTML 表格（保留复杂合并单元格结构）",
+        };
         if (!_settings.Capture.SnapToWindows) _settings.Capture.SnapMode = SnapMode.Disabled;
         ModelBox.ItemsSource = SuggestedModels;
         TargetLanguageBox.ItemsSource = Languages;
@@ -91,6 +103,7 @@ public partial class SettingsWindow : Window
         DataContext = _settings;
         ApiKeyBox.Password = _settings.Translation.ApiKey;
         ProxyPasswordBox.Password = _settings.Network.ProxyPassword;
+        OxrApiKeyBox.Password = _settings.General.OxrApiKey;
         HotkeyCapture.Gesture = Parse(_settings.Hotkeys.Capture);
         HotkeyTranslate.Gesture = Parse(_settings.Hotkeys.CaptureAndTranslate);
         HotkeyOcr.Gesture = Parse(_settings.Hotkeys.CaptureAndOcr);
@@ -183,6 +196,7 @@ public partial class SettingsWindow : Window
     {
         _settings.Translation.ApiKey = ApiKeyText.Trim();
         _settings.Network.ProxyPassword = ProxyPasswordBox.Password;
+        _settings.General.OxrApiKey = OxrApiKeyBox.Password.Trim();
         _settings.Network.ProxyHost = StripScheme(_settings.Network.ProxyHost ?? "");
         _settings.Hotkeys.Capture = HotkeyCapture.Gesture.ToString();
         _settings.Hotkeys.CaptureAndTranslate = HotkeyTranslate.Gesture.ToString();
@@ -193,6 +207,8 @@ public partial class SettingsWindow : Window
         _settings.Translation.Model = ModelBox.Text.Trim();
         _settings.Translation.TargetLanguage = TargetLanguageBox.Text.Trim();
         _settings.Translation.OverlayFontFamily = FontBox.Text.Trim();
+        var oxrUrl = OxrBaseUrlBox.Text.Trim();
+        _settings.General.OxrBaseUrl = string.IsNullOrWhiteSpace(oxrUrl) ? OxrOptions.DefaultChinaBaseUrl : oxrUrl;
         _settings.Capture.SnapToWindows = _settings.Capture.SnapMode != SnapMode.Disabled;
         if (SaveDirBox.Text.Trim() == AppPaths.DefaultSaveDirectory) _settings.Capture.SaveDirectory = "";
         var modelDirText = OcrModelDirBox.Text.Trim();
@@ -236,6 +252,36 @@ public partial class SettingsWindow : Window
         {
             TestResult.Foreground = Brushes.Firebrick;
             TestResult.Text = "测试失败：" + ex.Message;
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private async void OnTestOxrConnection(object sender, RoutedEventArgs e)
+    {
+        CollectUnboundValues();
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        OxrTestResult.Foreground = Brushes.Gray;
+        OxrTestResult.Text = "正在测试 OXR 接口连接…";
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            using var http = ProxyHttpClientFactory.Create(
+                _settings.Network.ToProxySettings(),
+                TimeSpan.FromSeconds(Math.Clamp(_settings.Network.TimeoutSeconds, 10, 60)));
+            var client = new OxrOcrClient(http, () => _settings.General.ToOxrOptions());
+            var res = await client.TestConnectionAsync();
+            var serverMs = res.ProcessingTimeMs is > 0 ? $"，服务端耗时 {res.ProcessingTimeMs} ms" : "";
+            OxrTestResult.Foreground = Brushes.SeaGreen;
+            OxrTestResult.Text = $"连接成功（总耗时 {sw.ElapsedMilliseconds} ms{serverMs}）。";
+        }
+        catch (Exception ex)
+        {
+            OxrTestResult.Foreground = Brushes.Firebrick;
+            OxrTestResult.Text = "连接失败：" + ex.Message;
         }
         finally
         {

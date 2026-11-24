@@ -12,6 +12,7 @@
         <ContextMenu>
             <MenuItem x:Name="MenuToggleOriginal" Header="显示原文 (按住 Shift)" Click="OnToggleOriginal" IsCheckable="True" />
             <MenuItem Header="离线识字 / 扫码 (OCR)" Click="OnRunOcr" InputGestureText="O" />
+            <MenuItem Header="OXR 云端解析 (Markdown / 公式 / 表格)" Click="OnRunOxr" InputGestureText="Shift+O" />
             <MenuItem Header="复制识别/译文文本" Click="OnCopyText" InputGestureText="Ctrl+Shift+C" />
             <MenuItem Header="复制图片" Click="OnCopyImage" InputGestureText="Ctrl+C" />
             <MenuItem Header="另存为..." Click="OnSave" InputGestureText="Ctrl+S" />
@@ -73,6 +74,10 @@
                             <Button Style="{StaticResource ToolButton}" Width="28" Height="26" Focusable="False" Click="OnRunOcr"
                                     ToolTip="离线文字识别 / 二维码识别 (O)">
                                 <TextBlock Text="文" FontFamily="{StaticResource UiFont}" FontSize="13" FontWeight="SemiBold" />
+                            </Button>
+                            <Button Style="{StaticResource ToolButton}" Width="30" Height="26" Focusable="False" Click="OnRunOxr"
+                                    ToolTip="OXR 云端文档解析：Markdown / 公式 / 表格 (Shift+O)">
+                                <TextBlock Text="MD" FontFamily="Segoe UI" FontSize="11.5" FontWeight="Bold" />
                             </Button>
                             <ToggleButton x:Name="OcrDrawerToggle" Style="{StaticResource ToolButton}" Width="28" Height="26"
                                           Focusable="False" Click="OnToggleOcrDrawer" Visibility="Collapsed"

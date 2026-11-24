@@ -42,6 +42,7 @@ public partial class PinWindow : Window
     private bool _hasError;
     private bool _closed;
     private string _lastError = "";
+    private PinMode _lastAction = PinMode.None;
     private string _ocrFullText = "";
     private Uri? _detectedQrUri;
 
@@ -97,6 +98,7 @@ public partial class PinWindow : Window
             UpdatePopupOpen();
             if (_initialMode == PinMode.Translate) _ = TranslateAsync();
             else if (_initialMode == PinMode.Ocr) _ = RunOfflineOcrAsync();
+            else if (_initialMode == PinMode.Oxr) _ = RunOxrOcrAsync();
         };
         LocationChanged += (_, _) => RepositionPopup();
         SizeChanged += (_, _) => RepositionPopup();
@@ -355,7 +357,8 @@ public partial class PinWindow : Window
             case Key.C when ctrl: OnCopyImage(this, e); break;
             case Key.S when ctrl: OnSave(this, e); break;
             case Key.T when ctrl: _ = TranslateAsync(); break;
-            case Key.O: _ = RunOfflineOcrAsync(); break;
+            case Key.O when shift && !ctrl: _ = RunOxrOcrAsync(); break;
+            case Key.O when !ctrl: _ = RunOfflineOcrAsync(); break;
             default: return;
         }
         e.Handled = true;
@@ -366,12 +369,13 @@ public partial class PinWindow : Window
         if (e.Key is Key.LeftShift or Key.RightShift) Layer.ShowOriginal = OriginalToggle.IsChecked == true;
     }
 
-    // ------------------------------------------------------------------ offline OCR & QR
+    // ------------------------------------------------------------------ offline OCR & OXR cloud parsing
 
     private async Task RunOfflineOcrAsync()
     {
         _cts?.Cancel();
         var cts = _cts = new CancellationTokenSource();
+        _lastAction = PinMode.Ocr;
         _translating = true;
         _hasError = false;
         ShowStatus("离线识字 / 扫码中…", spinning: true);
@@ -380,58 +384,7 @@ public partial class PinWindow : Window
         {
             var result = await WindowsOfflineOcrService.RecognizeAsync(_image, cts.Token);
             _translating = false;
-
-            Layer.SetOcrResults(result.Lines, result.Barcodes);
-
-            var sb = new StringBuilder();
-            foreach (var qr in result.Barcodes)
-            {
-                if (sb.Length > 0) sb.AppendLine();
-                sb.Append($"[{qr.Format}] ").Append(qr.Text);
-            }
-            if (!string.IsNullOrWhiteSpace(result.FullText))
-            {
-                if (sb.Length > 0) sb.AppendLine().AppendLine();
-                sb.Append(result.FullText);
-            }
-
-            _ocrFullText = sb.ToString();
-            _detectedQrUri = null;
-            foreach (var qr in result.Barcodes)
-            {
-                if (QrCodeScanner.TryGetHttpUri(qr.Text, out var uri))
-                {
-                    _detectedQrUri = uri;
-                    break;
-                }
-            }
-
-            OpenQrUrlButton.Visibility = _detectedQrUri is not null ? Visibility.Visible : Visibility.Collapsed;
-
-            if (string.IsNullOrWhiteSpace(_ocrFullText))
-            {
-                OcrDrawerToggle.Visibility = Visibility.Collapsed;
-                OcrDrawer.Visibility = Visibility.Collapsed;
-                ShowStatus("未识别到文字或二维码", spinning: false, autoHide: true);
-                return;
-            }
-
-            // Copy primary text immediately to clipboard for instant Ctrl+V workflow.
-            var textToCopy = result.Barcodes.Count == 1 && result.Lines.Count == 0
-                ? result.Barcodes[0].Text
-                : (!string.IsNullOrWhiteSpace(result.FullText) ? result.FullText : _ocrFullText);
-            WpfImaging.CopyTextToClipboard(textToCopy);
-
-            OcrResultBox.Text = _ocrFullText;
-            OcrDrawerToggle.Visibility = Visibility.Visible;
-            OcrDrawerToggle.IsChecked = true;
-            OcrDrawer.Visibility = Visibility.Visible;
-            HoverBar.Visibility = Visibility.Visible;
-
-            var summaryParts = new List<string>(2);
-            if (result.Barcodes.Count > 0) summaryParts.Add($"{result.Barcodes.Count} 个码");
-            if (result.Lines.Count > 0) summaryParts.Add($"{result.Lines.Count} 行文字");
-            ShowStatus($"识别完成 · {string.Join(" + ", summaryParts)}（已复制到剪贴板）", spinning: false, autoHide: true);
+            ApplyOcrResult(result, drawerTitle: "识别结果（可自由划选复制）", unitLabel: "行文字", statusPrefix: "识别完成");
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -447,12 +400,113 @@ public partial class PinWindow : Window
         }
     }
 
+    private async Task RunOxrOcrAsync()
+    {
+        _cts?.Cancel();
+        var cts = _cts = new CancellationTokenSource();
+        _lastAction = PinMode.Oxr;
+        _translating = true;
+        _hasError = false;
+        ShowStatus("OXR 云端解析中（Markdown / 公式 / 表格）…", spinning: true);
+
+        try
+        {
+            var barcodeTask = Task.Run(() => QrCodeScanner.Scan(_image), cts.Token);
+            var pngBytes = WpfImaging.EncodePng(_image.ToBitmapSource());
+            var oxr = await _host.OxrClient.ParseAsync(pngBytes, _image.Width, _image.Height, cts.Token);
+            var barcodes = await barcodeTask;
+            _translating = false;
+
+            var timeNote = oxr.ProcessingTimeMs is > 0 ? $" · {oxr.ProcessingTimeMs}ms" : "";
+            ApplyOcrResult(
+                oxr.ToOcrRecognitionResult(barcodes),
+                drawerTitle: "OXR 文档解析结果（Markdown / 公式 / 表格）",
+                unitLabel: "个块",
+                statusPrefix: $"OXR 解析完成{timeNote}");
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (OxrException ex)
+        {
+            Log.Warn($"OXR cloud OCR failed: {ex.Message}");
+            ShowError(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("OXR cloud OCR failed", ex);
+            ShowError($"OXR 解析失败：{ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_cts, cts)) _translating = false;
+        }
+    }
+
+    private void ApplyOcrResult(OcrRecognitionResult result, string drawerTitle, string unitLabel, string statusPrefix)
+    {
+        Layer.SetOcrResults(result.Lines, result.Barcodes);
+
+        var sb = new StringBuilder();
+        foreach (var qr in result.Barcodes)
+        {
+            if (sb.Length > 0) sb.AppendLine();
+            sb.Append($"[{qr.Format}] ").Append(qr.Text);
+        }
+        if (!string.IsNullOrWhiteSpace(result.FullText))
+        {
+            if (sb.Length > 0) sb.AppendLine().AppendLine();
+            sb.Append(result.FullText);
+        }
+
+        _ocrFullText = sb.ToString();
+        _detectedQrUri = null;
+        foreach (var qr in result.Barcodes)
+        {
+            if (QrCodeScanner.TryGetHttpUri(qr.Text, out var uri))
+            {
+                _detectedQrUri = uri;
+                break;
+            }
+        }
+
+        OpenQrUrlButton.Visibility = _detectedQrUri is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        if (string.IsNullOrWhiteSpace(_ocrFullText))
+        {
+            OcrDrawerToggle.Visibility = Visibility.Collapsed;
+            OcrDrawer.Visibility = Visibility.Collapsed;
+            ShowStatus("未识别到文字或二维码", spinning: false, autoHide: true);
+            return;
+        }
+
+        // Copy primary text immediately to clipboard for instant Ctrl+V workflow.
+        var textToCopy = result.Barcodes.Count == 1 && result.Lines.Count == 0
+            ? result.Barcodes[0].Text
+            : (!string.IsNullOrWhiteSpace(result.FullText) ? result.FullText : _ocrFullText);
+        WpfImaging.CopyTextToClipboard(textToCopy);
+
+        OcrDrawerTitle.Text = drawerTitle;
+        OcrResultBox.Text = _ocrFullText;
+        OcrDrawerToggle.Visibility = Visibility.Visible;
+        OcrDrawerToggle.IsChecked = true;
+        OcrDrawer.Visibility = Visibility.Visible;
+        HoverBar.Visibility = Visibility.Visible;
+
+        var summaryParts = new List<string>(2);
+        if (result.Barcodes.Count > 0) summaryParts.Add($"{result.Barcodes.Count} 个码");
+        if (result.Lines.Count > 0) summaryParts.Add($"{result.Lines.Count} {unitLabel}");
+        var detail = summaryParts.Count > 0 ? $" · {string.Join(" + ", summaryParts)}" : "";
+        ShowStatus($"{statusPrefix}{detail}（已复制到剪贴板）", spinning: false, autoHide: true);
+    }
+
     // ------------------------------------------------------------------ translation
 
     private async Task TranslateAsync()
     {
         _cts?.Cancel();
         var cts = _cts = new CancellationTokenSource();
+        _lastAction = PinMode.Translate;
         Layer.Clear();
         OcrDrawer.Visibility = Visibility.Collapsed;
         OcrDrawerToggle.IsChecked = false;
@@ -542,13 +596,23 @@ public partial class PinWindow : Window
         FloatingPopup.IsOpen = false;
         OcrDrawerPopup.IsOpen = false;
         Topmost = false;
-        var choice = MessageBox.Show(this, _lastError + "\n\n是：重新翻译    否：打开设置    取消：关闭此提示",
+        var retryLabel = _lastAction switch
+        {
+            PinMode.Oxr => "重试 OXR 解析",
+            PinMode.Ocr => "重试离线识别",
+            _ => "重新翻译",
+        };
+        var choice = MessageBox.Show(this, _lastError + $"\n\n是：{retryLabel}    否：打开设置    取消：关闭此提示",
             "PinTrans 提示", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         Topmost = true;
         UpdatePopupOpen();
         switch (choice)
         {
-            case MessageBoxResult.Yes: _ = TranslateAsync(); break;
+            case MessageBoxResult.Yes:
+                if (_lastAction == PinMode.Oxr) _ = RunOxrOcrAsync();
+                else if (_lastAction == PinMode.Ocr) _ = RunOfflineOcrAsync();
+                else _ = TranslateAsync();
+                break;
             case MessageBoxResult.No: _host.OpenSettings(); break;
         }
     }
@@ -567,6 +631,8 @@ public partial class PinWindow : Window
     }
 
     private void OnRunOcr(object sender, RoutedEventArgs e) => _ = RunOfflineOcrAsync();
+
+    private void OnRunOxr(object sender, RoutedEventArgs e) => _ = RunOxrOcrAsync();
 
     private void OnToggleOcrDrawer(object sender, RoutedEventArgs e)
     {

@@ -448,6 +448,45 @@
                             </StackPanel>
                         </GroupBox>
 
+                        <GroupBox Header="OXR 云端文档解析（Markdown / 公式 / 表格）">
+                            <StackPanel>
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="接口地址" Style="{StaticResource SettingsLabel}" />
+                                    <ComboBox x:Name="OxrBaseUrlBox" Grid.Column="1" IsEditable="True" Text="{Binding General.OxrBaseUrl}" />
+                                    <Button Grid.Column="2" Content="测试连接" Margin="8,0,0,0" Padding="10,3" Click="OnTestOxrConnection" />
+                                </Grid>
+                                <TextBlock x:Name="OxrTestResult" Style="{StaticResource HintText}" Margin="110,0,0,4" TextWrapping="Wrap"
+                                           Text="默认使用免 Key 免费镜像（somark.cn 国内节点 / somark.ai 国际节点），也可填写自建 OXR 服务地址。" />
+
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="API Key（可选）" Style="{StaticResource SettingsLabel}" />
+                                    <PasswordBox x:Name="OxrApiKeyBox" Grid.Column="1" />
+                                </Grid>
+
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="表格格式" Style="{StaticResource SettingsLabel}" />
+                                    <ComboBox x:Name="OxrTableFormatBox" Grid.Column="1" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              SelectedValue="{Binding General.OxrTableFormat}" />
+                                </Grid>
+
+                                <TextBlock Style="{StaticResource HintText}" Margin="110,4,0,0" TextWrapping="Wrap"
+                                           Text="在贴图窗口点击工具栏“MD”按钮、右键菜单或按 Shift+O 调用 OXR 解析（F3 与 O 保持默认本地离线 OCR）。复用“网络代理”设置。" />
+                            </StackPanel>
+                        </GroupBox>
+
                         <GroupBox Header="版本与数据目录">
                             <StackPanel>
                                 <TextBlock x:Name="VersionText" Foreground="#555" TextWrapping="Wrap" />
