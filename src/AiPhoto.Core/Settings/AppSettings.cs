@@ -3,6 +3,7 @@ using AiPhoto.Core.Imaging;
 using AiPhoto.Core.Net;
 using AiPhoto.Core.Ocr;
 using AiPhoto.Core.Snapping;
+using AiPhoto.Core.Translation;
 using AiPhoto.Core.Translation.Gemini;
 
 namespace AiPhoto.Core.Settings;
@@ -93,9 +94,45 @@ public sealed class CaptureSettings
     public int LongCaptureSettleMs { get; set; } = 200;
 }
 
+public enum TranslationMode
+{
+    /// <summary>Fast local OCR (PP-OCRv5/v4 / Windows OCR) + pure-text LLM translation.</summary>
+    OcrText = 0,
+    /// <summary>Multimodal VLM image translation (Gemini direct image-to-box translation).</summary>
+    MultimodalImage = 1,
+}
+
+public enum TextTranslationBackend
+{
+    /// <summary>Reuse Gemini settings in pure-text mode.</summary>
+    Gemini = 0,
+    /// <summary>OpenAI-compatible /chat/completions endpoint (DeepSeek, Qwen, Doubao, Ollama, etc.).</summary>
+    OpenAiCompatible = 1,
+}
+
 public sealed class TranslationSettings
 {
     public string Provider { get; set; } = "Gemini";
+
+    /// <summary>Default translation mode triggered by F2 / Ctrl+T.</summary>
+    public TranslationMode DefaultMode { get; set; } = TranslationMode.OcrText;
+
+    /// <summary>Maximum concurrent API requests for long-image chunks and large OCR text batches (1–6).</summary>
+    public int MaxConcurrency { get; set; } = 3;
+
+    /// <summary>When false (default), omits "source" from Gemini image translation JSON to cut output tokens in half.</summary>
+    public bool IncludeSourceInImageTranslation { get; set; } = false;
+
+    public TextTranslationBackend TextBackend { get; set; } = TextTranslationBackend.Gemini;
+    public string OpenAiBaseUrl { get; set; } = OpenAiTextOptions.DefaultBaseUrl;
+
+    [JsonIgnore] public string OpenAiApiKey { get; set; } = "";
+    public string? OpenAiApiKeyEncrypted { get; set; }
+
+    public string OpenAiModel { get; set; } = OpenAiTextOptions.DefaultModel;
+
+    /// <summary>Direct connection bypassing proxy for domestic China APIs (DeepSeek/Qwen/Doubao) or local Ollama.</summary>
+    public bool OpenAiBypassProxy { get; set; } = true;
 
     [JsonIgnore] public string ApiKey { get; set; } = "";
     public string? ApiKeyEncrypted { get; set; }
@@ -121,6 +158,17 @@ public sealed class TranslationSettings
         BaseUrl = string.IsNullOrWhiteSpace(BaseUrl) ? GeminiOptions.DefaultBaseUrl : BaseUrl.Trim(),
         Thinking = Thinking,
         MediaResolution = MediaResolution,
+        Temperature = Temperature,
+        SkipTextInTargetLanguage = SkipTextInTargetLanguage,
+        IncludeSource = IncludeSourceInImageTranslation,
+        CustomInstructions = CustomInstructions,
+    };
+
+    public OpenAiTextOptions ToOpenAiTextOptions() => new()
+    {
+        BaseUrl = string.IsNullOrWhiteSpace(OpenAiBaseUrl) ? OpenAiTextOptions.DefaultBaseUrl : OpenAiBaseUrl.Trim(),
+        ApiKey = OpenAiApiKey,
+        Model = string.IsNullOrWhiteSpace(OpenAiModel) ? OpenAiTextOptions.DefaultModel : OpenAiModel.Trim(),
         Temperature = Temperature,
         SkipTextInTargetLanguage = SkipTextInTargetLanguage,
         CustomInstructions = CustomInstructions,

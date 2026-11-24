@@ -44,6 +44,12 @@ public sealed record GeminiOptions
     /// <summary>Skip blocks that are already written in the target language.</summary>
     public bool SkipTextInTargetLanguage { get; init; } = true;
 
+    /// <summary>
+    /// When false (default), omits the "source" transcription field from multimodal JSON output so output
+    /// tokens and generation latency drop by ~45-55% (original image is still visible by holding Shift).
+    /// </summary>
+    public bool IncludeSource { get; init; } = false;
+
     /// <summary>Extra instructions appended to the system prompt (terminology, tone, ...).</summary>
     public string? CustomInstructions { get; init; }
 }

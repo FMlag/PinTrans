@@ -1151,7 +1151,8 @@ public partial class CaptureWindow : Window
     private void OnSave(object sender, RoutedEventArgs e) => SaveAs();
     private void OnSaveHdr(object sender, RoutedEventArgs e) => SaveHdr();
     private void OnPin(object sender, RoutedEventArgs e) => Pin(PinMode.None);
-    private void OnTranslate(object sender, RoutedEventArgs e) => Pin(PinMode.Translate);
+    private void OnTranslateOcr(object sender, RoutedEventArgs e) => Pin(PinMode.TranslateOcr);
+    private void OnTranslateImage(object sender, RoutedEventArgs e) => Pin(PinMode.TranslateImage);
     private void OnOcr(object sender, RoutedEventArgs e) => Pin(PinMode.Ocr);
     private void OnLongCapture(object sender, RoutedEventArgs e) => StartLongCapture();
 
@@ -1321,6 +1322,11 @@ public partial class CaptureWindow : Window
             case Key.Enter when _selection is not null: CopyAndClose(); break;
             case Key.C when ctrl && _selection is not null: CopyAndClose(); break;
             case Key.S when ctrl && _selection is not null: SaveAs(); break;
+            case Key.T when ctrl && shift && _selection is not null:
+                Pin(_host.Settings.Translation.DefaultMode == Core.Settings.TranslationMode.OcrText
+                    ? PinMode.TranslateImage
+                    : PinMode.TranslateOcr);
+                break;
             case Key.T when ctrl && _selection is not null: Pin(PinMode.Translate); break;
             case Key.O when ctrl && _selection is not null: Pin(PinMode.Ocr); break;
             case Key.P when ctrl && _selection is not null: Pin(PinMode.None); break;

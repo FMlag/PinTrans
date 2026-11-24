@@ -96,7 +96,9 @@ public partial class PinWindow : Window
             ApplyScale();
             Place(_initialRect.X - _borderPx, _initialRect.Y - _borderPx);
             UpdatePopupOpen();
-            if (_initialMode == PinMode.Translate) _ = TranslateAsync();
+            if (_initialMode == PinMode.Translate) _ = TranslateDefaultAsync();
+            else if (_initialMode == PinMode.TranslateOcr) _ = TranslateOcrAsync();
+            else if (_initialMode == PinMode.TranslateImage) _ = TranslateImageAsync();
             else if (_initialMode == PinMode.Ocr) _ = RunOfflineOcrAsync();
             else if (_initialMode == PinMode.Oxr) _ = RunOxrOcrAsync();
         };
@@ -314,7 +316,9 @@ public partial class PinWindow : Window
         }
         else if (block is not null)
         {
-            tip = $"原文：{block.Block.Source}\n（单击复制译文）";
+            tip = !string.IsNullOrWhiteSpace(block.Block.Source)
+                ? $"原文：{block.Block.Source}\n（单击复制译文 · 按住 Shift 看原图）"
+                : $"译文：{block.Block.Translation}\n（单击复制译文 · 按住 Shift 看原图）";
         }
         else if (ocrLine is not null)
         {
@@ -356,7 +360,9 @@ public partial class PinWindow : Window
                 break;
             case Key.C when ctrl: OnCopyImage(this, e); break;
             case Key.S when ctrl: OnSave(this, e); break;
-            case Key.T when ctrl: _ = TranslateAsync(); break;
+            case Key.T when ctrl && shift: _ = TranslateImageAsync(); break;
+            case Key.T when ctrl: _ = TranslateDefaultAsync(); break;
+            case Key.T when shift: _ = TranslateOcrAsync(); break;
             case Key.O when shift && !ctrl: _ = RunOxrOcrAsync(); break;
             case Key.O when !ctrl: _ = RunOfflineOcrAsync(); break;
             default: return;
@@ -500,37 +506,64 @@ public partial class PinWindow : Window
         ShowStatus($"{statusPrefix}{detail}（已复制到剪贴板）", spinning: false, autoHide: true);
     }
 
-    // ------------------------------------------------------------------ translation
+    // ------------------------------------------------------------------ translation (OCR fast & multimodal image)
 
-    private async Task TranslateAsync()
+    private Task TranslateDefaultAsync()
+        => _host.Settings.Translation.DefaultMode == Core.Settings.TranslationMode.OcrText
+            ? TranslateOcrAsync()
+            : TranslateImageAsync();
+
+    private async Task TranslateOcrAsync()
     {
         _cts?.Cancel();
         var cts = _cts = new CancellationTokenSource();
-        _lastAction = PinMode.Translate;
+        _lastAction = PinMode.TranslateOcr;
         Layer.Clear();
         OcrDrawer.Visibility = Visibility.Collapsed;
         OcrDrawerToggle.IsChecked = false;
         _translating = true;
         _hasError = false;
-        ShowStatus("AI 翻译中…", spinning: true);
+        ShowStatus("OCR 极速翻译中（本地识别）…", spinning: true);
 
         var settings = _host.Settings.Translation;
-        var job = new ImageTranslationJob(_host.Translator, settings);
+        var job = new OcrTranslationJob(_host.TextTranslator, settings);
         var count = 0;
+        var totalBlocks = 0;
+        var sw = Stopwatch.StartNew();
         try
         {
-            await foreach (var block in job.RunAsync(_image, cts.Token))
+            await foreach (var block in job.RunAsync(_image, detected =>
+            {
+                totalBlocks = detected;
+                if (detected > 0)
+                {
+                    Dispatcher.Invoke(() => ShowStatus($"OCR 极速翻译中… 0/{detected}", spinning: true));
+                }
+            }, cts.Token))
             {
                 var rendered = TranslationRenderer.Layout(_image, block, settings.OverlayFontFamily);
                 if (rendered is null) continue;
                 Layer.Add(rendered);
                 count++;
-                ShowStatus($"AI 翻译中… {count}", spinning: true);
+                var progress = totalBlocks > 0 ? $"{count}/{totalBlocks}" : count.ToString();
+                ShowStatus($"OCR 极速翻译中… {progress}", spinning: true);
             }
 
             _translating = false;
             var usage = job.TotalUsage is { } u ? $" · {u.TotalTokens:N0} tokens" : "";
-            ShowStatus(count == 0 ? "未发现需要翻译的文字" : $"翻译完成 · {count} 段{usage}", spinning: false, autoHide: true);
+            var elapsed = $" · {sw.Elapsed.TotalSeconds:F1}s";
+            if (job.OcrBlockCount == 0)
+            {
+                ShowStatus("本地 OCR 未识别到文字（可点「图译」改用图片翻译）", spinning: false, autoHide: true);
+            }
+            else if (count == 0)
+            {
+                ShowStatus("未发现需要翻译的文字", spinning: false, autoHide: true);
+            }
+            else
+            {
+                ShowStatus($"OCR 翻译完成 · {count} 段{elapsed}{usage}", spinning: false, autoHide: true);
+            }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -541,8 +574,58 @@ public partial class PinWindow : Window
         }
         catch (Exception ex)
         {
-            Log.Error("Translation failed", ex);
-            ShowError($"翻译失败：{ex.Message}");
+            Log.Error("OCR translation failed", ex);
+            ShowError($"OCR 翻译失败：{ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_cts, cts)) _translating = false;
+        }
+    }
+
+    private async Task TranslateImageAsync()
+    {
+        _cts?.Cancel();
+        var cts = _cts = new CancellationTokenSource();
+        _lastAction = PinMode.TranslateImage;
+        Layer.Clear();
+        OcrDrawer.Visibility = Visibility.Collapsed;
+        OcrDrawerToggle.IsChecked = false;
+        _translating = true;
+        _hasError = false;
+        ShowStatus("图片多模态翻译中…", spinning: true);
+
+        var settings = _host.Settings.Translation;
+        var job = new ImageTranslationJob(_host.Translator, settings);
+        var count = 0;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await foreach (var block in job.RunAsync(_image, cts.Token))
+            {
+                var rendered = TranslationRenderer.Layout(_image, block, settings.OverlayFontFamily);
+                if (rendered is null) continue;
+                Layer.Add(rendered);
+                count++;
+                ShowStatus($"图片多模态翻译中… {count}", spinning: true);
+            }
+
+            _translating = false;
+            var usage = job.TotalUsage is { } u ? $" · {u.TotalTokens:N0} tokens" : "";
+            var elapsed = $" · {sw.Elapsed.TotalSeconds:F1}s";
+            ShowStatus(count == 0 ? "未发现需要翻译的文字" : $"图片翻译完成 · {count} 段{elapsed}{usage}", spinning: false, autoHide: true);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (TranslationException ex)
+        {
+            ShowError(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Image translation failed", ex);
+            ShowError($"图片翻译失败：{ex.Message}");
         }
         finally
         {
@@ -600,6 +683,8 @@ public partial class PinWindow : Window
         {
             PinMode.Oxr => "重试 OXR 解析",
             PinMode.Ocr => "重试离线识别",
+            PinMode.TranslateOcr => "重试 OCR 翻译",
+            PinMode.TranslateImage => "重试图片翻译",
             _ => "重新翻译",
         };
         var choice = MessageBox.Show(this, _lastError + $"\n\n是：{retryLabel}    否：打开设置    取消：关闭此提示",
@@ -611,7 +696,9 @@ public partial class PinWindow : Window
             case MessageBoxResult.Yes:
                 if (_lastAction == PinMode.Oxr) _ = RunOxrOcrAsync();
                 else if (_lastAction == PinMode.Ocr) _ = RunOfflineOcrAsync();
-                else _ = TranslateAsync();
+                else if (_lastAction == PinMode.TranslateOcr) _ = TranslateOcrAsync();
+                else if (_lastAction == PinMode.TranslateImage) _ = TranslateImageAsync();
+                else _ = TranslateDefaultAsync();
                 break;
             case MessageBoxResult.No: _host.OpenSettings(); break;
         }
@@ -706,7 +793,9 @@ public partial class PinWindow : Window
         }
     }
 
-    private void OnRetranslate(object sender, RoutedEventArgs e) => _ = TranslateAsync();
+    private void OnTranslateOcr(object sender, RoutedEventArgs e) => _ = TranslateOcrAsync();
+
+    private void OnTranslateImage(object sender, RoutedEventArgs e) => _ = TranslateImageAsync();
 
     private void OnResetZoom(object sender, RoutedEventArgs e) => SetZoom(1);
 

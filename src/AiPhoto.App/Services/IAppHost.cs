@@ -21,7 +21,12 @@ public enum CaptureIntent
 public enum PinMode
 {
     None,
+    /// <summary>Translate using the user's configured default mode (OCR fast translation or multimodal image translation).</summary>
     Translate,
+    /// <summary>Explicitly run fast local OCR + pure-text translation.</summary>
+    TranslateOcr,
+    /// <summary>Explicitly run multimodal image translation (Gemini).</summary>
+    TranslateImage,
     Ocr,
     Oxr,
 }
@@ -32,6 +37,8 @@ public interface IAppHost
     AppSettings Settings { get; }
 
     IImageTranslator Translator { get; }
+
+    ITextBatchTranslator TextTranslator { get; }
 
     OxrOcrClient OxrClient { get; }
 

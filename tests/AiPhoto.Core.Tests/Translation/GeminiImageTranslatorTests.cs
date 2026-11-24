@@ -43,11 +43,15 @@ public class GeminiImageTranslatorTests
         Assert.Equal("OBJECT", schema["items"]!["type"]!.GetValue<string>());
         var props = schema["items"]!["properties"]!.AsObject();
         Assert.True(props.ContainsKey("box_2d"));
-        Assert.True(props.ContainsKey("source"));
+        Assert.False(props.ContainsKey("source")); // omitted by default to cut output tokens in half
         Assert.True(props.ContainsKey("translation"));
         Assert.Equal("INTEGER", props["box_2d"]!["items"]!["type"]!.GetValue<string>());
         Assert.Equal(0.3, config["temperature"]!.GetValue<double>());
         Assert.Equal("MEDIA_RESOLUTION_HIGH", config["mediaResolution"]!.GetValue<string>());
+
+        // When IncludeSource is enabled, "source" is included in the schema.
+        var withSourceProps = GeminiImageTranslator.BuildRequestBody(Request(), Options() with { IncludeSource = true })["generationConfig"]!["responseSchema"]!["items"]!["properties"]!.AsObject();
+        Assert.True(withSourceProps.ContainsKey("source"));
 
         // The body must serialise to valid JSON.
         Assert.NotNull(JsonNode.Parse(body.ToJsonString()));
@@ -420,7 +424,7 @@ public class GeminiImageTranslatorTests
     }
 
     [Fact]
-    public async Task TranslateAsync_400ThinkingError_RetriesWithoutOptionalConfig()
+    public async Task TranslateAsync_400ThinkingError_DegradesThinkingLevelToBudgetWhileKeepingMediaResolution()
     {
         var handler = new FakeHandler((_, _, n) => n == 1
             ? new HttpResponseMessage(HttpStatusCode.BadRequest)
@@ -435,9 +439,9 @@ public class GeminiImageTranslatorTests
         Assert.Equal(2, handler.Requests.Count);
         var first = JsonNode.Parse(handler.Requests[0].Body)!["generationConfig"]!.AsObject();
         var second = JsonNode.Parse(handler.Requests[1].Body)!["generationConfig"]!.AsObject();
-        Assert.True(first.ContainsKey("thinkingConfig"));
-        Assert.False(second.ContainsKey("thinkingConfig"));
-        Assert.False(second.ContainsKey("mediaResolution"));
+        Assert.True(first["thinkingConfig"]!.AsObject().ContainsKey("thinkingLevel"));
+        Assert.True(second["thinkingConfig"]!.AsObject().ContainsKey("thinkingBudget"));
+        Assert.True(second.ContainsKey("mediaResolution"));
         Assert.Equal(2, updates.OfType<BlockTranslated>().Count());
         Assert.IsType<TranslationCompleted>(updates[^1]);
     }

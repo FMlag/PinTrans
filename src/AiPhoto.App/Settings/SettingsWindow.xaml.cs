@@ -14,6 +14,7 @@ using AiPhoto.Core.Net;
 using AiPhoto.Core.Ocr;
 using AiPhoto.Core.Settings;
 using AiPhoto.Core.Snapping;
+using AiPhoto.Core.Translation;
 using AiPhoto.Core.Translation.Gemini;
 using Microsoft.Win32;
 
@@ -23,7 +24,25 @@ public partial class SettingsWindow : Window
 {
     private static readonly string[] SuggestedModels =
     [
-        "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest",
+        "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest",
+    ];
+
+    private static readonly string[] SuggestedOpenAiBaseUrls =
+    [
+        "https://api.deepseek.com/v1",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://open.bigmodel.cn/api/paas/v4",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "http://127.0.0.1:11434/v1",
+    ];
+
+    private static readonly string[] SuggestedOpenAiModels =
+    [
+        "deepseek-chat",
+        "qwen-turbo",
+        "qwen-mt-turbo",
+        "glm-4-flash",
+        "qwen2.5:7b",
     ];
 
     private static readonly string[] SuggestedOxrBaseUrls =
@@ -47,6 +66,19 @@ public partial class SettingsWindow : Window
         _settings = settings;
         _save = save;
         InitializeComponent();
+
+        DefaultTranslationModeBox.ItemsSource = new Dictionary<TranslationMode, string>
+        {
+            [TranslationMode.OcrText] = "OCR 极速翻译（本地识别 + 纯文本模型，推荐，快 3–5 倍）",
+            [TranslationMode.MultimodalImage] = "图片多模态翻译（Gemini 识图直译，适合漫画/艺术字/小语种）",
+        };
+        TextBackendBox.ItemsSource = new Dictionary<TextTranslationBackend, string>
+        {
+            [TextTranslationBackend.Gemini] = "复用下方 Gemini（纯文本模式，免额外配置）",
+            [TextTranslationBackend.OpenAiCompatible] = "OpenAI 兼容接口（DeepSeek / 通义千问 / 豆包 / 智谱 / Ollama）",
+        };
+        OpenAiBaseUrlBox.ItemsSource = SuggestedOpenAiBaseUrls;
+        OpenAiModelBox.ItemsSource = SuggestedOpenAiModels;
 
         ThinkingBox.ItemsSource = new Dictionary<ThinkingLevel, string>
         {
@@ -102,6 +134,7 @@ public partial class SettingsWindow : Window
 
         DataContext = _settings;
         ApiKeyBox.Password = _settings.Translation.ApiKey;
+        OpenAiApiKeyBox.Password = _settings.Translation.OpenAiApiKey;
         ProxyPasswordBox.Password = _settings.Network.ProxyPassword;
         OxrApiKeyBox.Password = _settings.General.OxrApiKey;
         HotkeyCapture.Gesture = Parse(_settings.Hotkeys.Capture);
@@ -115,6 +148,7 @@ public partial class SettingsWindow : Window
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
         VersionText.Text = $"PinTrans {version.Split('+')[0]}  ·  设置文件：{AppPaths.SettingsFile}";
         UpdateProxyDetails();
+        UpdateTextBackendDetails();
         UpdateOcrEngineStatus();
     }
 
@@ -184,6 +218,15 @@ public partial class SettingsWindow : Window
 
     private void OnProxyModeChanged(object sender, SelectionChangedEventArgs e) => UpdateProxyDetails();
 
+    private void OnTextBackendChanged(object sender, SelectionChangedEventArgs e) => UpdateTextBackendDetails();
+
+    private void UpdateTextBackendDetails()
+    {
+        if (OpenAiDetails is null) return;
+        var backend = TextBackendBox.SelectedValue is TextTranslationBackend b ? b : TextTranslationBackend.Gemini;
+        OpenAiDetails.Visibility = backend == TextTranslationBackend.OpenAiCompatible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void UpdateProxyDetails()
     {
         if (ProxyDetails is null) return;
@@ -195,6 +238,8 @@ public partial class SettingsWindow : Window
     private void CollectUnboundValues()
     {
         _settings.Translation.ApiKey = ApiKeyText.Trim();
+        _settings.Translation.OpenAiApiKey = OpenAiApiKeyBox.Password.Trim();
+        _settings.Translation.MaxConcurrency = Math.Clamp(_settings.Translation.MaxConcurrency, 1, 6);
         _settings.Network.ProxyPassword = ProxyPasswordBox.Password;
         _settings.General.OxrApiKey = OxrApiKeyBox.Password.Trim();
         _settings.Network.ProxyHost = StripScheme(_settings.Network.ProxyHost ?? "");
@@ -205,6 +250,8 @@ public partial class SettingsWindow : Window
         _settings.Hotkeys.CaptureFullScreen = HotkeyFull.Gesture.ToString();
         // Editable combo boxes only push Text on focus loss; read them directly.
         _settings.Translation.Model = ModelBox.Text.Trim();
+        _settings.Translation.OpenAiBaseUrl = OpenAiBaseUrlBox.Text.Trim();
+        _settings.Translation.OpenAiModel = OpenAiModelBox.Text.Trim();
         _settings.Translation.TargetLanguage = TargetLanguageBox.Text.Trim();
         _settings.Translation.OverlayFontFamily = FontBox.Text.Trim();
         var oxrUrl = OxrBaseUrlBox.Text.Trim();
@@ -252,6 +299,36 @@ public partial class SettingsWindow : Window
         {
             TestResult.Foreground = Brushes.Firebrick;
             TestResult.Text = "测试失败：" + ex.Message;
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private async void OnTestOpenAiConnection(object sender, RoutedEventArgs e)
+    {
+        CollectUnboundValues();
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        OpenAiTestResult.Foreground = Brushes.Gray;
+        OpenAiTestResult.Text = "正在测试文本翻译接口…";
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var proxy = _settings.Translation.OpenAiBypassProxy
+                ? new ProxySettings { Mode = ProxyMode.None }
+                : _settings.Network.ToProxySettings();
+            using var http = ProxyHttpClientFactory.Create(proxy, TimeSpan.FromSeconds(Math.Clamp(_settings.Network.TimeoutSeconds, 10, 60)));
+            var translator = new OpenAiCompatibleTextTranslator(http, () => _settings.Translation.ToOpenAiTextOptions());
+            await translator.TestConnectionAsync();
+            OpenAiTestResult.Foreground = Brushes.SeaGreen;
+            OpenAiTestResult.Text = $"连接成功（耗时 {sw.ElapsedMilliseconds} ms），模型“{_settings.Translation.OpenAiModel}”工作正常。";
+        }
+        catch (Exception ex)
+        {
+            OpenAiTestResult.Foreground = Brushes.Firebrick;
+            OpenAiTestResult.Text = "测试失败：" + ex.Message;
         }
         finally
         {

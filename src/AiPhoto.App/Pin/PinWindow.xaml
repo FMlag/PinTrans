@@ -17,7 +17,8 @@
             <MenuItem Header="复制图片" Click="OnCopyImage" InputGestureText="Ctrl+C" />
             <MenuItem Header="另存为..." Click="OnSave" InputGestureText="Ctrl+S" />
             <Separator />
-            <MenuItem Header="AI 翻译 / 重新翻译" Click="OnRetranslate" InputGestureText="Ctrl+T" />
+            <MenuItem Header="OCR 极速翻译（本地识别 + 文本模型）" Click="OnTranslateOcr" InputGestureText="Shift+T" />
+            <MenuItem Header="图片多模态翻译（Gemini 直译）" Click="OnTranslateImage" InputGestureText="Ctrl+Shift+T" />
             <MenuItem Header="缩放到 100%" Click="OnResetZoom" />
             <Separator />
             <MenuItem Header="关闭" Click="OnClose" InputGestureText="Esc" />
@@ -91,8 +92,14 @@
                                     ToolTip="复制全部识别文字 / 译文 (Ctrl+Shift+C)" Content="&#xE8C8;" FontSize="14" />
                             <Button Style="{StaticResource ToolButton}" Width="28" Height="26" Focusable="False" Click="OnSave"
                                     ToolTip="另存为 (Ctrl+S)" Content="&#xE74E;" FontSize="14" />
-                            <Button Style="{StaticResource ToolButton}" Width="28" Height="26" Focusable="False" Click="OnRetranslate"
-                                    ToolTip="AI 翻译 / 重新翻译 (Ctrl+T)" Content="&#xE72C;" FontSize="14" />
+                            <Button Style="{StaticResource ToolButton}" Width="34" Height="26" Focusable="False" Click="OnTranslateOcr"
+                                    ToolTip="OCR 极速翻译：本地识别 + 文本模型 (Shift+T)">
+                                <TextBlock Text="快译" FontFamily="{StaticResource UiFont}" FontSize="12" FontWeight="SemiBold" />
+                            </Button>
+                            <Button Style="{StaticResource ToolButton}" Width="34" Height="26" Focusable="False" Click="OnTranslateImage"
+                                    ToolTip="图片多模态翻译：Gemini 直译 (Ctrl+Shift+T)">
+                                <TextBlock Text="图译" FontFamily="{StaticResource UiFont}" FontSize="12" FontWeight="SemiBold" />
+                            </Button>
                             <Button Style="{StaticResource ToolButton}" Width="28" Height="26" Focusable="False" Click="OnClose"
                                     ToolTip="关闭 (Esc / 双击)" Content="&#xE711;" FontSize="14" />
                         </StackPanel>

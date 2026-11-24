@@ -40,6 +40,80 @@
             <TabItem Header="AI 翻译">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="12">
+                        <GroupBox Header="翻译模式与速度优化">
+                            <StackPanel>
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="默认翻译模式" Style="{StaticResource SettingsLabel}" />
+                                    <ComboBox x:Name="DefaultTranslationModeBox" Grid.Column="1" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              SelectedValue="{Binding Translation.DefaultMode}" />
+                                </Grid>
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition Width="80" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="最大并发数" Style="{StaticResource SettingsLabel}" />
+                                    <TextBox Grid.Column="1" Text="{Binding Translation.MaxConcurrency}" />
+                                    <TextBlock Grid.Column="2" Text=" 路（1–6，用于长图分块并发与大段 OCR 并发翻译）" VerticalAlignment="Center" Foreground="#777" />
+                                </Grid>
+                                <CheckBox Content="图片翻译时回传原文（取消勾选可减少约 50% 输出大幅提速，按住 Shift 仍可看原图）"
+                                          IsChecked="{Binding Translation.IncludeSourceInImageTranslation}" Margin="110,4,0,2" />
+                                <TextBlock Style="{StaticResource HintText}" Margin="110,0,0,0" TextWrapping="Wrap"
+                                           Text="F2 / Ctrl+T 走默认模式；截图与贴图工具栏同时提供“快译”（OCR 翻译）与“图译”（图片多模态翻译）两个独立按钮。" />
+                            </StackPanel>
+                        </GroupBox>
+
+                        <GroupBox Header="OCR 极速翻译文本后端">
+                            <StackPanel>
+                                <Grid Style="{StaticResource Row}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="110" />
+                                        <ColumnDefinition />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="文本翻译引擎" Style="{StaticResource SettingsLabel}" />
+                                    <ComboBox x:Name="TextBackendBox" Grid.Column="1" DisplayMemberPath="Value" SelectedValuePath="Key"
+                                              SelectedValue="{Binding Translation.TextBackend}" SelectionChanged="OnTextBackendChanged" />
+                                </Grid>
+                                <StackPanel x:Name="OpenAiDetails">
+                                    <Grid Style="{StaticResource Row}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Base URL" Style="{StaticResource SettingsLabel}" />
+                                        <ComboBox x:Name="OpenAiBaseUrlBox" Grid.Column="1" IsEditable="True" Text="{Binding Translation.OpenAiBaseUrl}" />
+                                    </Grid>
+                                    <Grid Style="{StaticResource Row}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="API Key" Style="{StaticResource SettingsLabel}" />
+                                        <PasswordBox x:Name="OpenAiApiKeyBox" Grid.Column="1" />
+                                    </Grid>
+                                    <Grid Style="{StaticResource Row}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="模型" Style="{StaticResource SettingsLabel}" />
+                                        <ComboBox x:Name="OpenAiModelBox" Grid.Column="1" IsEditable="True" Text="{Binding Translation.OpenAiModel}" />
+                                        <Button Grid.Column="2" Content="测试文本接口" Margin="8,0,0,0" Padding="10,3" Click="OnTestOpenAiConnection" />
+                                    </Grid>
+                                    <CheckBox Content="直连不走网络代理（适合国内 DeepSeek / 通义千问 / 豆包 或本机 Ollama）"
+                                              IsChecked="{Binding Translation.OpenAiBypassProxy}" Margin="110,4,0,2" />
+                                    <TextBlock x:Name="OpenAiTestResult" Style="{StaticResource HintText}" Margin="110,0,0,2" TextWrapping="Wrap"
+                                               Text="支持任意 OpenAI 兼容 /chat/completions 接口；本地 Ollama 可留空 API Key。" />
+                                </StackPanel>
+                            </StackPanel>
+                        </GroupBox>
+
                         <GroupBox Header="Google Gemini">
                             <StackPanel>
                                 <Grid Style="{StaticResource Row}">

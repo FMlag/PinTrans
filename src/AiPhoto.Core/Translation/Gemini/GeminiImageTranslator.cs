@@ -13,9 +13,19 @@ namespace AiPhoto.Core.Translation.Gemini;
 /// </summary>
 public sealed class GeminiImageTranslator : IImageTranslator
 {
+    internal enum OptionalConfigStrategy
+    {
+        Default = 0,
+        UseThinkingBudget = 1,
+        NoMediaResolution = 2,
+        UseThinkingBudgetNoMedia = 3,
+        NoThinking = 4,
+        None = 5,
+    }
+
     private readonly HttpClient _http;
     private readonly Func<GeminiOptions> _options;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _rejectsOptionalConfig = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, OptionalConfigStrategy> _cachedStrategy = new();
 
     /// <param name="http">Client configured with the desired proxy/timeouts. Not disposed by this class.</param>
     /// <param name="options">Called for each request so that settings changes apply immediately.</param>
@@ -136,23 +146,28 @@ public sealed class GeminiImageTranslator : IImageTranslator
 
     private async Task<HttpResponseMessage> SendWithFallbackAsync(TranslationRequest request, GeminiOptions options, CancellationToken ct)
     {
-        // Not every model accepts every thinking level / media resolution. If the API rejects the
-        // configuration, retry once with a plain request instead of failing the user's translation,
-        // and remember the model so later requests skip the failing round-trip.
+        // Not every model/alias accepts every thinkingConfig / mediaResolution format (for example,
+        // "gemini-flash-latest" may point to Gemini 2.5 which expects thinkingBudget:0 instead of thinkingLevel:"minimal").
+        // Degrade each optional field independently so a rejected field never silently turns on dynamic thinking.
         var cacheKey = options.BaseUrl + "|" + options.Model + "|" + options.Thinking + "|" + options.MediaResolution;
-        var useOptional = HasOptionalConfig(options) && !_rejectsOptionalConfig.ContainsKey(cacheKey);
+        var strategy = _cachedStrategy.GetValueOrDefault(cacheKey, OptionalConfigStrategy.Default);
 
-        var response = await SendAsync(request, options, includeOptionalConfig: useOptional, ct).ConfigureAwait(false);
+        var response = await SendAsync(request, options, strategy, ct).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return response;
 
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (useOptional && response.StatusCode == HttpStatusCode.BadRequest && LooksLikeConfigError(body))
+
+        for (var fallbackAttempt = 0; response.StatusCode == HttpStatusCode.BadRequest && fallbackAttempt < 3; fallbackAttempt++)
         {
+            var next = PickNextFallbackStrategy(strategy, options, body);
+            if (next == strategy) break;
+
             response.Dispose();
-            response = await SendAsync(request, options, includeOptionalConfig: false, ct).ConfigureAwait(false);
+            strategy = next;
+            response = await SendAsync(request, options, strategy, ct).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
-                _rejectsOptionalConfig[cacheKey] = true;
+                _cachedStrategy[cacheKey] = strategy;
                 return response;
             }
             body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -169,8 +184,7 @@ public sealed class GeminiImageTranslator : IImageTranslator
 
             response.Dispose();
             await Task.Delay(delay + TimeSpan.FromMilliseconds(300), ct).ConfigureAwait(false);
-            var includeOptional = useOptional && !_rejectsOptionalConfig.ContainsKey(cacheKey);
-            response = await SendAsync(request, options, includeOptional, ct).ConfigureAwait(false);
+            response = await SendAsync(request, options, strategy, ct).ConfigureAwait(false);
             if (response.IsSuccessStatusCode) return response;
             body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         }
@@ -180,13 +194,54 @@ public sealed class GeminiImageTranslator : IImageTranslator
         throw CreateApiException(status, body);
     }
 
+    internal static OptionalConfigStrategy PickNextFallbackStrategy(OptionalConfigStrategy current, GeminiOptions options, string errorBody)
+    {
+        if (!HasOptionalConfig(options) || !LooksLikeConfigError(errorBody)) return current;
+
+        var mentionsThinking = errorBody.Contains("thinking", StringComparison.OrdinalIgnoreCase);
+        var mentionsMedia = errorBody.Contains("media_resolution", StringComparison.OrdinalIgnoreCase)
+                         || errorBody.Contains("mediaResolution", StringComparison.OrdinalIgnoreCase);
+
+        if (mentionsMedia && !mentionsThinking)
+        {
+            return current switch
+            {
+                OptionalConfigStrategy.Default => OptionalConfigStrategy.NoMediaResolution,
+                OptionalConfigStrategy.UseThinkingBudget => OptionalConfigStrategy.UseThinkingBudgetNoMedia,
+                OptionalConfigStrategy.NoThinking => OptionalConfigStrategy.None,
+                _ => OptionalConfigStrategy.None,
+            };
+        }
+
+        if (mentionsThinking && !mentionsMedia)
+        {
+            // If we sent thinkingLevel on an alias like "gemini-flash-latest", downgrade to thinkingBudget (0 for Minimal)
+            // BEFORE giving up on thinkingConfig, so Gemini 2.5 doesn't fall back to slow dynamic thinking.
+            if (current == OptionalConfigStrategy.Default && !UsesBudgetByModelName(options.Model))
+                return OptionalConfigStrategy.UseThinkingBudget;
+            if (current == OptionalConfigStrategy.NoMediaResolution && !UsesBudgetByModelName(options.Model))
+                return OptionalConfigStrategy.UseThinkingBudgetNoMedia;
+
+            return current switch
+            {
+                OptionalConfigStrategy.Default or OptionalConfigStrategy.UseThinkingBudget => OptionalConfigStrategy.NoThinking,
+                _ => OptionalConfigStrategy.None,
+            };
+        }
+
+        // Generic config error: try budget first if using level, otherwise strip all optional config.
+        if (current == OptionalConfigStrategy.Default && options.Thinking != ThinkingLevel.ModelDefault && !UsesBudgetByModelName(options.Model))
+            return OptionalConfigStrategy.UseThinkingBudget;
+        return OptionalConfigStrategy.None;
+    }
+
     private const int MaxRateLimitRetries = 2;
     private static readonly TimeSpan MaxRateLimitWait = TimeSpan.FromSeconds(20);
 
-    private async Task<HttpResponseMessage> SendAsync(TranslationRequest request, GeminiOptions options, bool includeOptionalConfig, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(TranslationRequest request, GeminiOptions options, OptionalConfigStrategy strategy, CancellationToken ct)
     {
         var url = $"{options.BaseUrl.TrimEnd('/')}/v1beta/models/{Uri.EscapeDataString(options.Model)}:streamGenerateContent?alt=sse";
-        var body = BuildRequestBody(request, options, includeOptionalConfig);
+        var body = BuildRequestBody(request, options, strategy);
 
         var message = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -210,20 +265,29 @@ public sealed class GeminiImageTranslator : IImageTranslator
     }
 
     public static JsonObject BuildRequestBody(TranslationRequest request, GeminiOptions options, bool includeOptionalConfig = true)
+        => BuildRequestBody(request, options, includeOptionalConfig ? OptionalConfigStrategy.Default : OptionalConfigStrategy.None);
+
+    internal static JsonObject BuildRequestBody(TranslationRequest request, GeminiOptions options, OptionalConfigStrategy strategy)
     {
         var generationConfig = new JsonObject
         {
             ["responseMimeType"] = "application/json",
-            ["responseSchema"] = BuildResponseSchema(),
+            ["responseSchema"] = BuildResponseSchema(options.IncludeSource),
         };
         if (options.Temperature is { } t) generationConfig["temperature"] = t;
 
-        if (includeOptionalConfig)
+        var includeThinking = strategy is not (OptionalConfigStrategy.NoThinking or OptionalConfigStrategy.None);
+        var includeMedia = strategy is not (OptionalConfigStrategy.NoMediaResolution or OptionalConfigStrategy.UseThinkingBudgetNoMedia or OptionalConfigStrategy.None);
+        var forceBudget = strategy is OptionalConfigStrategy.UseThinkingBudget or OptionalConfigStrategy.UseThinkingBudgetNoMedia;
+
+        if (includeThinking)
         {
-            var thinking = BuildThinkingConfig(options.Model, options.Thinking);
+            var thinking = BuildThinkingConfig(options.Model, options.Thinking, forceBudget);
             if (thinking is not null) generationConfig["thinkingConfig"] = thinking;
-            if (options.MediaResolution != MediaResolution.ModelDefault)
-                generationConfig["mediaResolution"] = "MEDIA_RESOLUTION_" + options.MediaResolution.ToString().ToUpperInvariant();
+        }
+        if (includeMedia && options.MediaResolution != MediaResolution.ModelDefault)
+        {
+            generationConfig["mediaResolution"] = "MEDIA_RESOLUTION_" + options.MediaResolution.ToString().ToUpperInvariant();
         }
 
         return new JsonObject
@@ -232,7 +296,7 @@ public sealed class GeminiImageTranslator : IImageTranslator
             {
                 ["parts"] = new JsonArray(new JsonObject
                 {
-                    ["text"] = TranslationPrompts.BuildSystemPrompt(request.TargetLanguage, options.SkipTextInTargetLanguage, options.CustomInstructions),
+                    ["text"] = TranslationPrompts.BuildSystemPrompt(request.TargetLanguage, options.SkipTextInTargetLanguage, options.CustomInstructions, options.IncludeSource),
                 }),
             },
             ["contents"] = new JsonArray(new JsonObject
@@ -253,33 +317,55 @@ public sealed class GeminiImageTranslator : IImageTranslator
         };
     }
 
-    private static JsonObject BuildResponseSchema() => new()
+    private static JsonObject BuildResponseSchema(bool includeSource)
     {
-        ["type"] = "ARRAY",
-        ["items"] = new JsonObject
+        var props = new JsonObject
         {
-            ["type"] = "OBJECT",
-            ["properties"] = new JsonObject
+            ["box_2d"] = new JsonObject { ["type"] = "ARRAY", ["items"] = new JsonObject { ["type"] = "INTEGER" } },
+        };
+        var required = new JsonArray("box_2d");
+        var ordering = new JsonArray("box_2d");
+
+        if (includeSource)
+        {
+            props["source"] = new JsonObject { ["type"] = "STRING" };
+            required.Add("source");
+            ordering.Add("source");
+        }
+
+        props["translation"] = new JsonObject { ["type"] = "STRING" };
+        required.Add("translation");
+        ordering.Add("translation");
+
+        return new JsonObject
+        {
+            ["type"] = "ARRAY",
+            ["items"] = new JsonObject
             {
-                ["box_2d"] = new JsonObject { ["type"] = "ARRAY", ["items"] = new JsonObject { ["type"] = "INTEGER" } },
-                ["source"] = new JsonObject { ["type"] = "STRING" },
-                ["translation"] = new JsonObject { ["type"] = "STRING" },
+                ["type"] = "OBJECT",
+                ["properties"] = props,
+                ["required"] = required,
+                ["propertyOrdering"] = ordering,
             },
-            ["required"] = new JsonArray("box_2d", "source", "translation"),
-            ["propertyOrdering"] = new JsonArray("box_2d", "source", "translation"),
-        },
-    };
+        };
+    }
+
+    internal static bool UsesBudgetByModelName(string model)
+    {
+        var m = model.ToLowerInvariant();
+        return m.Contains("gemini-2.5") || m.Contains("gemini-2.0");
+    }
 
     /// <summary>
     /// Gemini 2.x models use a token budget, Gemini 3+ use named levels. Unknown models get levels
-    /// (and the request falls back to no thinking config if the API rejects it).
+    /// (and the request degrades to budget if the API rejects thinkingLevel).
     /// </summary>
-    public static JsonObject? BuildThinkingConfig(string model, ThinkingLevel level)
+    public static JsonObject? BuildThinkingConfig(string model, ThinkingLevel level, bool forceBudget = false)
     {
         if (level == ThinkingLevel.ModelDefault) return null;
         var m = model.ToLowerInvariant();
 
-        if (m.Contains("gemini-2.5") || m.Contains("gemini-2.0"))
+        if (forceBudget || UsesBudgetByModelName(model))
         {
             var isPro = m.Contains("pro");
             var budget = level switch

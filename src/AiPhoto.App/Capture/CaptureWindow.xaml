@@ -126,8 +126,11 @@
                         <Button Style="{StaticResource ToolButton}" Click="OnOcr" ToolTip="离线文字识别 / 扫码 (Ctrl+O)">
                             <TextBlock Text="文" FontFamily="{StaticResource UiFont}" FontSize="15" FontWeight="SemiBold" />
                         </Button>
-                        <Button Style="{StaticResource ToolButton}" Click="OnTranslate" ToolTip="AI 翻译，译文显示在原位置 (Ctrl+T)">
-                            <TextBlock Text="译" FontFamily="{StaticResource UiFont}" FontSize="15" FontWeight="SemiBold" />
+                        <Button Style="{StaticResource ToolButton}" Width="38" Click="OnTranslateOcr" ToolTip="OCR 极速翻译：本地识别 + 文本模型（快 3–5 倍）">
+                            <TextBlock Text="快译" FontFamily="{StaticResource UiFont}" FontSize="13" FontWeight="SemiBold" />
+                        </Button>
+                        <Button Style="{StaticResource ToolButton}" Width="38" Click="OnTranslateImage" ToolTip="图片多模态翻译：Gemini 识图直译（适合漫画/艺术字/小语种）">
+                            <TextBlock Text="图译" FontFamily="{StaticResource UiFont}" FontSize="13" FontWeight="SemiBold" />
                         </Button>
                         <Button Style="{StaticResource ToolButton}" Click="OnPin" ToolTip="贴到屏幕 (Ctrl+P)" Content="&#xE718;" />
                         <Button x:Name="HdrButton" Style="{StaticResource ToolButton}" Click="OnSaveHdr" Visibility="Collapsed"

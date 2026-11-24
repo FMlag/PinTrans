@@ -60,6 +60,7 @@ public sealed class SettingsStore
         }
 
         settings.Translation.ApiKey = TryUnprotect(settings.Translation.ApiKeyEncrypted);
+        settings.Translation.OpenAiApiKey = TryUnprotect(settings.Translation.OpenAiApiKeyEncrypted);
         settings.Network.ProxyPassword = TryUnprotect(settings.Network.ProxyPasswordEncrypted);
         settings.General.OxrApiKey = TryUnprotect(settings.General.OxrApiKeyEncrypted);
         Current = settings;
@@ -70,6 +71,7 @@ public sealed class SettingsStore
     {
         settings.SchemaVersion = AppSettings.CurrentSchemaVersion;
         settings.Translation.ApiKeyEncrypted = string.IsNullOrEmpty(settings.Translation.ApiKey) ? null : _protector.Protect(settings.Translation.ApiKey);
+        settings.Translation.OpenAiApiKeyEncrypted = string.IsNullOrEmpty(settings.Translation.OpenAiApiKey) ? null : _protector.Protect(settings.Translation.OpenAiApiKey);
         settings.Network.ProxyPasswordEncrypted = string.IsNullOrEmpty(settings.Network.ProxyPassword) ? null : _protector.Protect(settings.Network.ProxyPassword);
         settings.General.OxrApiKeyEncrypted = string.IsNullOrEmpty(settings.General.OxrApiKey) ? null : _protector.Protect(settings.General.OxrApiKey);
 
@@ -89,7 +91,12 @@ public sealed class SettingsStore
         if (!includeSecretsInMemory) return JsonSerializer.Serialize(settings, JsonOptions);
 
         // Used for deep cloning: carry the plain secrets through an envelope that is never written to disk.
-        var envelope = new CloneEnvelope(settings, settings.Translation.ApiKey, settings.Network.ProxyPassword, settings.General.OxrApiKey);
+        var envelope = new CloneEnvelope(
+            settings,
+            settings.Translation.ApiKey,
+            settings.Network.ProxyPassword,
+            settings.General.OxrApiKey,
+            settings.Translation.OpenAiApiKey);
         return JsonSerializer.Serialize(envelope, JsonOptions);
     }
 
@@ -102,6 +109,7 @@ public sealed class SettingsStore
             settings.Translation.ApiKey = envelope.ApiKey ?? "";
             settings.Network.ProxyPassword = envelope.ProxyPassword ?? "";
             settings.General.OxrApiKey = envelope.OxrApiKey ?? "";
+            settings.Translation.OpenAiApiKey = envelope.OpenAiApiKey ?? "";
             return settings;
         }
         return FillMissingSections(JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings());
@@ -139,7 +147,7 @@ public sealed class SettingsStore
         catch (UnauthorizedAccessException) { }
     }
 
-    private sealed record CloneEnvelope(AppSettings Settings, string? ApiKey, string? ProxyPassword, string? OxrApiKey);
+    private sealed record CloneEnvelope(AppSettings Settings, string? ApiKey, string? ProxyPassword, string? OxrApiKey, string? OpenAiApiKey = null);
 }
 
 /// <summary>

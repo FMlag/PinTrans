@@ -37,7 +37,9 @@ public sealed class AppHost : IAppHost, IDisposable
     private GlobalHotkeyManager? _hotkeys;
     private TaskbarIcon? _tray;
     private HttpClient? _http;
+    private HttpClient? _directHttp;
     private GeminiImageTranslator? _translator;
+    private ITextBatchTranslator? _textTranslator;
     private OxrOcrClient? _oxrClient;
     private SettingsWindow? _settingsWindow;
     private bool _capturing;
@@ -52,6 +54,8 @@ public sealed class AppHost : IAppHost, IDisposable
     public AppSettings Settings => _store.Current;
 
     public IImageTranslator Translator => _translator ?? throw new InvalidOperationException("Not started.");
+
+    public ITextBatchTranslator TextTranslator => _textTranslator ?? throw new InvalidOperationException("Not started.");
 
     public OxrOcrClient OxrClient => _oxrClient ?? throw new InvalidOperationException("Not started.");
 
@@ -263,19 +267,30 @@ public sealed class AppHost : IAppHost, IDisposable
     private void RebuildNetwork()
     {
         var old = _http;
+        var oldDirect = _directHttp;
+        var timeout = TimeSpan.FromSeconds(Math.Max(10, Settings.Network.TimeoutSeconds));
         try
         {
-            _http = ProxyHttpClientFactory.Create(Settings.Network.ToProxySettings(), TimeSpan.FromSeconds(Math.Max(10, Settings.Network.TimeoutSeconds)));
+            _http = ProxyHttpClientFactory.Create(Settings.Network.ToProxySettings(), timeout);
         }
         catch (ArgumentException ex)
         {
             Log.Warn($"Invalid proxy settings, using system proxy: {ex.Message}");
-            _http = ProxyHttpClientFactory.Create(new ProxySettings { Mode = ProxyMode.System });
+            _http = ProxyHttpClientFactory.Create(new ProxySettings { Mode = ProxyMode.System }, timeout);
         }
+        _directHttp = ProxyHttpClientFactory.Create(new ProxySettings { Mode = ProxyMode.None }, timeout);
+
         _translator = new GeminiImageTranslator(_http, () => Settings.Translation.ToGeminiOptions());
+        _textTranslator = Settings.Translation.TextBackend == TextTranslationBackend.OpenAiCompatible
+            ? new OpenAiCompatibleTextTranslator(
+                Settings.Translation.OpenAiBypassProxy ? _directHttp : _http,
+                () => Settings.Translation.ToOpenAiTextOptions())
+            : new GeminiTextBatchTranslator(_http, () => Settings.Translation.ToGeminiOptions());
         _oxrClient = new OxrOcrClient(_http, () => Settings.General.ToOxrOptions());
-        // Requests already in flight keep using the old client; dispose it a bit later.
+
+        // Requests already in flight keep using the old clients; dispose them a bit later.
         if (old is not null) _ = Task.Delay(TimeSpan.FromMinutes(3)).ContinueWith(_ => old.Dispose(), TaskScheduler.Default);
+        if (oldDirect is not null) _ = Task.Delay(TimeSpan.FromMinutes(3)).ContinueWith(_ => oldDirect.Dispose(), TaskScheduler.Default);
     }
 
     private void SetHotkeysSuspended(bool suspended)
@@ -359,5 +374,6 @@ public sealed class AppHost : IAppHost, IDisposable
         _hotkeys?.Dispose();
         _tray?.Dispose();
         _http?.Dispose();
+        _directHttp?.Dispose();
     }
 }

@@ -121,18 +121,36 @@ public partial class ImageViewerWindow : Window
         StatusText.Text = "AI 翻译中…";
 
         var settings = _host.Settings.Translation;
-        var job = new ImageTranslationJob(_host.Translator, settings);
+        var useOcr = settings.DefaultMode == Core.Settings.TranslationMode.OcrText;
         var count = 0;
+        TokenUsage? totalUsage = null;
         try
         {
-            await foreach (var block in job.RunAsync(_image, cts.Token))
+            if (useOcr)
             {
-                var rendered = TranslationRenderer.Layout(_image, block, settings.OverlayFontFamily);
-                if (rendered is null) continue;
-                Layer.Add(rendered);
-                StatusText.Text = $"AI 翻译中… {++count}";
+                var job = new OcrTranslationJob(_host.TextTranslator, settings);
+                await foreach (var block in job.RunAsync(_image, ct: cts.Token))
+                {
+                    var rendered = TranslationRenderer.Layout(_image, block, settings.OverlayFontFamily);
+                    if (rendered is null) continue;
+                    Layer.Add(rendered);
+                    StatusText.Text = $"OCR 翻译中… {++count}";
+                }
+                totalUsage = job.TotalUsage;
             }
-            var usage = job.TotalUsage is { } u ? $" · {u.TotalTokens:N0} tokens" : "";
+            else
+            {
+                var job = new ImageTranslationJob(_host.Translator, settings);
+                await foreach (var block in job.RunAsync(_image, cts.Token))
+                {
+                    var rendered = TranslationRenderer.Layout(_image, block, settings.OverlayFontFamily);
+                    if (rendered is null) continue;
+                    Layer.Add(rendered);
+                    StatusText.Text = $"图片翻译中… {++count}";
+                }
+                totalUsage = job.TotalUsage;
+            }
+            var usage = totalUsage is { } u ? $" · {u.TotalTokens:N0} tokens" : "";
             StatusText.Text = count == 0 ? "未发现需要翻译的文字" : $"翻译完成 · {count} 段{usage}";
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
